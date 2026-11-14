@@ -17,3 +17,6 @@ keystore/
 
 # Kotlin 编译器本地缓存
 .kotlin/
+
+# Paparazzi 截图产物（本次一次性脚手架的 PNG 放在 /workspace/app-component-shots，不进仓库）
+app/src/test/snapshots/

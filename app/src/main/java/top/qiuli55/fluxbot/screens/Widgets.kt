@@ -44,9 +44,11 @@ fun BotAvatar(
     size: Dp,
     animated: Boolean = false,
     popSignal: Int = 0,
+    /** 截图快照可显式传入群成员，避免读取需要 Context 的 Store；生产默认走 Store。 */
+    members: List<Bot>? = null,
 ) {
     if (bot.group) {
-        GroupAvatar(bot, size)
+        GroupAvatar(bot, size, members)
         return
     }
     if (animated) {
@@ -70,8 +72,8 @@ fun BotAvatar(
 
 /** 群聊头像：成员头像拼成 2×2（2 位横排，3 位下排居中）。 */
 @Composable
-fun GroupAvatar(bot: Bot, size: Dp) {
-    val members = LocalStore.current.groupMembers(bot).take(4)
+fun GroupAvatar(bot: Bot, size: Dp, membersOverride: List<Bot>? = null) {
+    val members = (membersOverride ?: LocalStore.current.groupMembers(bot)).take(4)
     val tile = size * 0.46f
     val gap = size * 0.08f
     Box(Modifier.size(size)) {

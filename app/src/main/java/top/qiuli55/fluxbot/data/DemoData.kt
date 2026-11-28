@@ -14,18 +14,18 @@ object DemoData {
         val desc: String,
     )
 
+    /**
+     * 「连接应用」目录只列真实接通后端的第三方连接器。
+     *
+     * 目前生产目录只有 GitHub（OAuth 设备码）；邮箱与日历是自建服务，在 AppsScreen
+     * 顶部单独展示，不混进这份列表。没有接通后端的占位应用一律不展示，避免用户
+     * 点进一个无法授权的入口。新增连接器时先在后端 catalog 注册，再同步到这里。
+     */
     val apps: List<AppInfo> = listOf(
-        AppInfo("gmail", "Gmail", "M", 0xFFEA4335, 0xFFFFFFFF, "通信", true, "搜索、阅读、起草与管理邮件。"),
-        AppInfo("drive", "Google Drive", "▲", 0xFF1A73E8, 0xFFFFFFFF, "效率", true, "搜索、阅读、创建与共享文件。"),
-        AppInfo("calendar", "Google Calendar", "31", 0xFFFFFFFF, 0xFF1A73E8, "效率", true, "查看日程、安排会议。"),
-        AppInfo("notion", "Notion", "N", 0xFF111417, 0xFFFFFFFF, "效率", true, "搜索 Notion 页面与数据库，创建和更新条目。"),
-        AppInfo("1password", "1Password", "1P", 0xFF0B2A4A, 0xFFFFFFFF, "密码管理器", false, "让 Flux Bot 在它的电脑上使用你的 1Password 登录信息。"),
-        AppInfo("slack", "Slack", "#", 0xFF4A154B, 0xFFFFFFFF, "通信", false, "读取频道消息、发送回复与汇总待办。"),
-        AppInfo("feishu", "飞书", "飞", 0xFF3370FF, 0xFFFFFFFF, "通信", false, "同步群聊、日历与审批，替你跟进待办。"),
         AppInfo("github", "GitHub", "GH", 0xFF161B22, 0xFFFFFFFF, "开发", false, "查看仓库、Issue 与 Pull Request，读取构建结果。"),
     )
 
-    val appCategories = listOf("全部", "通信", "效率", "开发", "密码管理器")
+    val appCategories = listOf("全部", "开发")
 
     private fun msg(id: String, role: String, time: String, text: String, card: TaskCard? = null) =
         Message(id, role, text, time, card)
@@ -72,10 +72,10 @@ object DemoData {
     )
 
     fun mainAccount(): AccountState = AccountState(
-        account = Account("acc-liqiu", "li qiu", "qiuli0420@gmail.com", "LQ", "Flux Pro", 72),
+        account = Account("acc-liqiu", "li qiu", "qiuli0420@gmail.com", "LQ", "FluxBot Pro", 72),
         bots = listOf(
             Bot(
-                id = "b-main", name = "Flux Bot", seed = "b-main", shape = "cloud", palette = "mint",
+                id = "b-main", name = "FluxBot", seed = "b-main", shape = "cloud", palette = "mint",
                 preview = "", time = "在线", unread = null, working = false, hero = true,
                 computer = "A 机 · Linux 服务器", messages = mainMessages(),
                 memories = listOf(
@@ -137,7 +137,7 @@ object DemoData {
                 working = true, hero = false, computer = "A 机 · Linux 服务器",
                 messages = listOf(
                     msg("e1", "user", "星期二", "企业微信那个自动回复怎么一直空转？"),
-                    msg("e2", "bot", "星期二", "修好了。之前一直空转的原因是模型通道没有注入；现在已接上 Flux 的默认通道，并补了一条失败重试。"),
+                    msg("e2", "bot", "星期二", "修好了。之前一直空转的原因是模型通道没有注入；现在已接上 FluxBot 的默认通道，并补了一条失败重试。"),
                 ),
                 memories = emptyList(), routines = emptyList(),
                 permissions = allPerms, autoMemory = true,
@@ -156,10 +156,10 @@ object DemoData {
             ),
             Bot(
                 id = "b-stat", name = "统计", seed = "b-stat", shape = "diamond", palette = "moss",
-                preview = "Flux 已经装好（1.19.5 版），要不要跑一次基线？", time = "星期二", unread = null,
+                preview = "运行环境已经装好（1.19.5 版），要不要跑一次基线？", time = "星期二", unread = null,
                 working = false, hero = false, computer = "A 机 · Linux 服务器",
                 messages = listOf(
-                    msg("s1", "bot", "星期二", "Flux 已经装好（1.19.5 版），要不要跑一次基线？"),
+                    msg("s1", "bot", "星期二", "运行环境已经装好（1.19.5 版），要不要跑一次基线？"),
                     msg("s2", "user", "星期二", "跑一下，结果放周报里。"),
                     msg("s3", "bot", "星期二", "基线跑完了：启动 1.8 秒，内存 96 MB，三个核心链路都在阈值内。数据已写进周报草稿。"),
                 ),
@@ -171,14 +171,14 @@ object DemoData {
         ),
         settings = Settings(),
         vault = emptyList(),
-        connected = listOf("slack", "feishu", "github"),
+        connected = listOf("github"),
     )
 
     fun altAccount(): AccountState = AccountState(
-        account = Account("acc-alt", "qiuli0813", "qiuli0813@gmail.com", "QL", "Flux Free", 41),
+        account = Account("acc-alt", "qiuli0813", "qiuli0813@gmail.com", "QL", "FluxBot Free", 41),
         bots = listOf(
             Bot(
-                id = "b-main", name = "Flux Bot", seed = "b-main", shape = "cloud", palette = "mint",
+                id = "b-main", name = "FluxBot", seed = "b-main", shape = "cloud", palette = "mint",
                 preview = "", time = "在线", unread = null, working = false, hero = true,
                 computer = "A 机 · Linux 服务器", messages = mainMessages(),
                 memories = listOf(mem("mem1", "偏好中文沟通，回答先给结论再给依据。", "manual", "10 月 2 日")),
@@ -222,7 +222,7 @@ object DemoData {
         ),
         settings = Settings(notify = false),
         vault = emptyList(),
-        connected = listOf("slack", "github"),
+        connected = listOf("github"),
     )
 
     fun seed(): AppState = AppState(
@@ -232,7 +232,7 @@ object DemoData {
     )
 
     /**
-     * Flux 云账号对应的本机账户：不塞演示 Bot，首页直接从后端拉取该用户名下的
+     * FluxBot 云账号对应的本机账户：不塞演示 Bot，首页直接从后端拉取该用户名下的
      * Bot；对话、记忆与保管库按这个账户 id 隔离。
      */
     fun cloudAccount(id: String, email: String, name: String, initials: String): AccountState =
@@ -242,7 +242,7 @@ object DemoData {
                 name = name.ifBlank { email.substringBefore("@") },
                 email = email,
                 initials = initials.ifBlank { email.take(2).uppercase() },
-                plan = "Flux Cloud",
+                plan = "FluxBot Cloud",
                 used = 0,
             ),
             bots = emptyList(),
@@ -257,13 +257,13 @@ object DemoData {
         val display = name.ifBlank { email.substringBefore("@") }
         val initials = display.take(2).uppercase()
         return AccountState(
-            account = Account(id, display, email, initials, "Flux Free", 0),
+            account = Account(id, display, email, initials, "FluxBot Free", 0),
             bots = listOf(
                 Bot(
-                    id = "b-main", name = "Flux Bot", seed = "b-main", shape = "cloud", palette = "mint",
+                    id = "b-main", name = "FluxBot", seed = "b-main", shape = "cloud", palette = "mint",
                     preview = "", time = "在线", unread = null, working = false, hero = true,
                     computer = "这台手机",
-                    messages = listOf(msg("n1", "bot", "刚刚", "你好，我是你的 Flux Bot。告诉我一件今天要办的事，我会把它安排成任务。")),
+                    messages = listOf(msg("n1", "bot", "刚刚", "你好，我是你的 FluxBot。告诉我一件今天要办的事，我会把它安排成任务。")),
                     memories = emptyList(), routines = emptyList(),
                     permissions = allPerms, autoMemory = true,
                 ),

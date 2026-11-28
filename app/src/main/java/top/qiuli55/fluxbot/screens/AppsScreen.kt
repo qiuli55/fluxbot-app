@@ -59,7 +59,7 @@ fun AppsScreen() {
     var cat by remember { mutableStateOf("全部") }
     var query by remember { mutableStateOf("") }
 
-    // 登录后以后端连接器为准（目前只有 GitHub）；关闭弹层后重新拉一次状态。
+    // 登录后以后端连接器为准（GitHub / 邮箱 / 日历）；关闭弹层后重新拉一次状态。
     LaunchedEffect(signedIn, ui.sheet) {
         if (!signedIn) {
             connectors = emptyList()

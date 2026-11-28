@@ -446,7 +446,7 @@ private fun CloudServerSheet() {
     var result by remember { mutableStateOf("") }
     val normalized = normalizeAccountBaseUrl(url)
 
-    SheetFrame("Flux 账号服务器") {
+    SheetFrame("FluxBot 账号服务器") {
         SheetHint(
             "登录、注册与令牌刷新都发往这个地址；与 Bot 后端地址互相独立。",
             top = 0,
@@ -823,7 +823,7 @@ private fun SubscriptionSheet() {
                 .border(1.dp, Flux.line, RoundedCornerShape(18.dp))
                 .padding(18.dp),
         ) {
-            Text("Flux Pro", fontSize = 18.sp, fontWeight = FontWeight(560), color = Flux.text)
+            Text("FluxBot Pro", fontSize = 18.sp, fontWeight = FontWeight(560), color = Flux.text)
             Text("¥ 68 / 月 · 下个账单日 12 月 1 日", fontSize = 13.sp, color = Flux.text3, modifier = Modifier.padding(top = 4.dp))
             Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 listOf(
@@ -842,7 +842,7 @@ private fun SubscriptionSheet() {
         }
         SheetHint("演示环境不会发起真实扣款。")
         Spacer(Modifier.height(16.dp))
-        PrimaryButton("升级到 Flux Max") { ui.showToast("演示环境暂不支持升级") }
+        PrimaryButton("升级到 FluxBot Max") { ui.showToast("演示环境暂不支持升级") }
         Spacer(Modifier.height(10.dp))
         SecondaryButton("管理付款方式") { ui.showToast("演示环境暂不支持付款管理") }
     }
@@ -1050,9 +1050,9 @@ private fun InfoSheet(kind: String) {
         else -> "Bot 服务条款"
     }
     val body = when (kind) {
-        "help" -> "Flux Bot 是一个把任务交给 Bot 去做的客户端。你可以创建一个 Bot、给它起名字、选一个形体和配色，然后把事情写成一句话交给它。\n\nBot 会先把事情拆成步骤，再一步步执行；需要你确认时会停下来等你。记忆保存在账号云，换设备也能用。\n\n演示环境中所有任务与消息都是本地模拟数据。"
+        "help" -> "FluxBot 是一个把任务交给 Bot 去做的客户端。你可以创建一个 Bot、给它起名字、选一个形体和配色，然后把事情写成一句话交给它。\n\nBot 会先把事情拆成步骤，再一步步执行；需要你确认时会停下来等你。记忆保存在账号云，换设备也能用。\n\n演示环境中所有任务与消息都是本地模拟数据。"
         "privacy" -> "我们只保存完成任务所必需的信息：你的账号标识、Bot 配置、对话与记忆。\n\n记忆与对话在账号云加密保存，仅你本人可以读取。Bot 在任务中读取保管库内容前会先向你确认。\n\n演示环境不会上传任何真实数据。"
-        "terms" -> "使用 Flux Bot 即表示你同意：不将 Bot 用于违法用途；对 Bot 代你执行的操作负责；在涉及付款、发布内容等高风险动作前自行确认。\n\n演示环境按现状提供，不构成任何服务承诺。"
+        "terms" -> "使用 FluxBot 即表示你同意：不将 Bot 用于违法用途；对 Bot 代你执行的操作负责；在涉及付款、发布内容等高风险动作前自行确认。\n\n演示环境按现状提供，不构成任何服务承诺。"
         else -> "Bot 在任务中调用第三方应用时，会遵守对应应用的授权范围。\n\n你随时可以收回权限，正在执行的任务会立即停止。\n\n由 Bot 代发的消息与评论，视为你本人的操作。"
     }
     SheetFrame(title) {
@@ -1212,7 +1212,7 @@ private fun ServerSheet() {
         }
         SheetHint(
             "配对码由服务器一次性签发；已有令牌只保存在本机，适用于高级场景。" +
-                "用 Flux 账号登录时，请求优先使用账号 access token。",
+                "用 FluxBot 账号登录时，请求优先使用账号 access token。",
         )
     }
 }

@@ -359,7 +359,7 @@ class Api internal constructor(
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("name", name)
-                .put("description", "由 Flux Bot App 创建")
+                .put("description", "由 FluxBot App 创建")
                 .put("avatar_shape", AvatarMap.toServerShape(shape))
                 .put("avatar_color", AvatarMap.toServerPalette(palette))
             parseBot(request("POST", "/api/v1/bots", body).getJSONObject("data"))

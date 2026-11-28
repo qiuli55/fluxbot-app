@@ -288,7 +288,7 @@ class Store(context: Context) {
                                 name = name,
                                 email = email,
                                 initials = user.initials,
-                                plan = "Flux Cloud",
+                                plan = "FluxBot Cloud",
                             ),
                         )
                     }

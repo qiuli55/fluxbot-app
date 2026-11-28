@@ -182,7 +182,7 @@ fun MemoryScreen() {
                     BotAvatar(target, 26.dp)
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(target?.name ?: "Flux Bot", fontSize = 12.5.sp, color = Flux.text2)
+                Text(target?.name ?: "FluxBot", fontSize = 12.5.sp, color = Flux.text2)
             }
 
             Text(

@@ -114,7 +114,7 @@ fun SettingsScreen() {
                 )
                 ItemRow(
                     title = "连接应用",
-                    sub = "让 Bot 使用 Gmail、Notion 等",
+                    sub = "GitHub、邮箱与日历",
                     trailing = { RowValue(acc.connected.size.toString()); Spacer(Modifier.width(6.dp)); RowChevron() },
                     showDivider = true,
                     onClick = { ui.push(Route.Apps) },
@@ -318,7 +318,7 @@ fun SettingsScreen() {
                     onClick = {
                         ui.sheet = Sheet.Confirm(
                             title = "退出登录？",
-                            text = "本机的对话、记忆与保管库会保留。\n下次用 Flux 账号登录后继续。",
+                            text = "本机的对话、记忆与保管库会保留。\n下次用 FluxBot 账号登录后继续。",
                             action = "退出登录",
                         ) { store.logout() }
                     },
@@ -326,7 +326,7 @@ fun SettingsScreen() {
             }
 
             Text(
-                "Flux Bot ${BuildConfig.VERSION_NAME} · 可交互演示\n账号由 flux.qiuli55.top 账号云统一管理",
+                "FluxBot ${BuildConfig.VERSION_NAME} · 可交互演示\n账号由 flux.qiuli55.top 账号云统一管理",
                 fontSize = 11.sp,
                 color = Flux.text4,
                 lineHeight = 18.7.sp,

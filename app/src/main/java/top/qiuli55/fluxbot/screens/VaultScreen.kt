@@ -302,7 +302,7 @@ private fun VaultEmpty(cat: String) {
         Text(emptyCopy(cat), fontSize = 14.sp, color = Flux.text2, lineHeight = 21.7.sp)
     }
     Text(
-        "Flux Bot 永远看不到已保存卡片的卡号或安全码。它可以看见登录信息和联系信息，以便替你填写。",
+        "FluxBot 永远看不到已保存卡片的卡号或安全码。它可以看见登录信息和联系信息，以便替你填写。",
         fontSize = 12.sp,
         color = Flux.text3,
         lineHeight = 19.2.sp,

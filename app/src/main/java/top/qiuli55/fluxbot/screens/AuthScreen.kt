@@ -266,7 +266,7 @@ internal fun AuthContent(
                 modifier = Modifier.floaty(amplitude = 7f, periodMs = 7000, rotate = 2f),
             )
             Text(
-                "FLUX BOT",
+                "FLUXBOT",
                 fontSize = 12.sp,
                 fontWeight = FontWeight(460),
                 color = Flux.accent,
@@ -274,7 +274,7 @@ internal fun AuthContent(
                 modifier = Modifier.padding(top = 14.dp),
             )
             Text(
-                if (login) "登录 Flux 账号" else "创建 Flux 账号",
+                if (login) "登录 FluxBot 账号" else "创建 FluxBot 账号",
                 fontSize = 24.sp,
                 fontWeight = FontWeight(560),
                 color = Flux.text,
@@ -284,7 +284,7 @@ internal fun AuthContent(
                 if (login) {
                     "Bot、记忆、保管库与定时任务会在你的设备之间同步，身份由 flux.qiuli55.top 账号云统一管理。"
                 } else {
-                    "注册后立即登录。账号只用于 Flux 服务，密码不会保存在本机。"
+                    "注册后立即登录。账号只用于 FluxBot 服务，密码不会保存在本机。"
                 },
                 fontSize = 12.5.sp,
                 color = Flux.text3,
@@ -433,7 +433,7 @@ internal fun AuthContent(
                 .padding(vertical = 6.dp),
         )
         Text(
-            "Flux Bot 与 Flux 工作台同属 Flux 品牌，共用一套账号体系。\n登录即表示同意服务条款与隐私政策。",
+            "使用 FluxBot 即表示同意服务条款与隐私政策。",
             fontSize = 11.sp,
             color = Flux.text4,
             lineHeight = 18.sp,

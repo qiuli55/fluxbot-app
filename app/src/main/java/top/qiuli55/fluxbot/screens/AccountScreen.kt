@@ -111,7 +111,7 @@ fun AccountScreen() {
                 FIcon(FIcon.Shield, size = 17.dp, color = Flux.accent, modifier = Modifier.padding(top = 1.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "身份由 Flux 账号云统一管理，Flux Bot 不保存密码。",
+                    "身份由 FluxBot 账号云统一管理，FluxBot 不保存密码。",
                     fontSize = 12.sp,
                     color = Flux.text3,
                     lineHeight = 19.8.sp,
@@ -122,7 +122,7 @@ fun AccountScreen() {
             FluxCard {
                 if (store.cloud.isLoggedIn) {
                     ItemRow(
-                        title = "Flux Cloud 登录",
+                        title = "FluxBot Cloud 登录",
                         sub = "access token 到期前自动续期；退出登录会清除本机令牌",
                         leading = { FIcon(FIcon.Shield, size = 18.dp, color = Flux.accent) },
                         trailing = { RowValue("已连接") },
@@ -247,7 +247,7 @@ fun AccountScreen() {
             FluxCard {
                 ItemRow(
                     title = "退出登录",
-                    sub = "清除本机保存的 Flux 账号令牌",
+                    sub = "清除本机保存的 FluxBot 账号令牌",
                     titleColor = Flux.danger,
                     trailing = { FIcon(FIcon.ChevronRight, size = 15.dp, color = Flux.danger) },
                     showDivider = true,

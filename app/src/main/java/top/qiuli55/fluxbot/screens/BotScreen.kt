@@ -56,7 +56,7 @@ private val TABS = listOf("记忆", "例程", "子任务", "设置")
 private fun permissionText(perms: Map<String, Boolean>): String {
     val names = listOf("files" to "文件", "shell" to "命令", "network" to "网络", "apps" to "应用")
     val on = names.filter { perms[it.first] == true }.map { it.second }
-    return if (on.isEmpty()) "全部关闭" else on.joinToString(" · ")
+    return if (perms.isEmpty()) "尚未提供" else if (on.isEmpty()) "全部关闭" else on.joinToString(" · ")
 }
 
 @Composable
@@ -94,7 +94,7 @@ fun BotScreen(botId: String, initialTab: Int = 0) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    bot.computer.ifBlank { "A 机" },
+                    bot.computer.ifBlank { "执行设备尚未提供" },
                     fontSize = 11.sp,
                     color = Flux.text3,
                     maxLines = 1,
@@ -216,7 +216,7 @@ private fun SettingsPane(bot: Bot) {
             title = "Bot 电脑",
             sub = "任务在这台设备上执行",
             trailing = {
-                RowValue(bot.computer.ifBlank { "A 机" }.split(" · ").first())
+                RowValue(bot.computer.ifBlank { "尚未提供" }.split(" · ").first())
                 Spacer(Modifier.width(6.dp))
                 RowChevron()
             },

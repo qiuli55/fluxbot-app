@@ -214,7 +214,7 @@ fun botFromJson(o: JSONObject) = Bot(
     shape = o.getString("shape"), palette = o.getString("palette"),
     preview = o.optString("preview"), time = o.optString("time"),
     unread = o.optString("unread").takeIf { it.isNotEmpty() }, working = o.optBoolean("working"), hero = o.optBoolean("hero"),
-    computer = o.optString("computer", "A 机 · Linux 服务器"),
+    computer = o.optString("computer"),
     messages = o.getJSONArray("messages").let { a -> (0 until a.length()).map { messageFromJson(a.getJSONObject(it)) } },
     memories = o.getJSONArray("memories").let { a -> (0 until a.length()).map { memoryFromJson(a.getJSONObject(it)) } },
     routines = o.getJSONArray("routines").let { a -> (0 until a.length()).map { routineFromJson(a.getJSONObject(it)) } },

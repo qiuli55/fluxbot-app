@@ -180,7 +180,7 @@ private fun HomeHero(hero: Bot, onClick: () -> Unit) {
             modifier = Modifier.padding(top = 10.dp),
         )
         Text(
-            "在线 · ${hero.computer} · 记忆已同步",
+            if (hero.remote) "个人助理" else "仅本机 · 尚未连接远端",
             fontSize = 11.sp,
             color = Flux.text3,
             modifier = Modifier.padding(top = 4.dp),

@@ -17,7 +17,6 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.random.Random
 
 class Store(context: Context) {
 
@@ -51,8 +50,14 @@ class Store(context: Context) {
         logger = { message -> Log.d("FluxBot/Cloud", message) },
     )
 
-    var state by mutableStateOf(load() ?: DemoData.seed())
+    var state by mutableStateOf(load() ?: emptyAppState())
         private set
+
+    val botCreation = BotCreationCoordinator(
+        secure = secure,
+        accountId = { state.currentId },
+        remote = ApiBotCreationRemote(api),
+    )
 
     /** 登录页的 OAuth 进度；AuthScreen 观察它并展示中文提示。 */
     var oauthState by mutableStateOf<OAuthState>(OAuthState.Idle)
@@ -88,13 +93,13 @@ class Store(context: Context) {
     }
 
     fun reset() {
-        state = DemoData.seed()
+        state = emptyAppState()
         save()
     }
 
     // ---------- 账户 ----------
 
-    /** 演示账户登录（保留原有行为，不触碰 Flux 账号云的登录态）。 */
+    /** Restore a previously authenticated local session without inventing business data. */
     fun login(accountId: String? = null) {
         update { it.copy(currentId = accountId ?: it.currentId, loggedIn = true) }
         api.accountId = state.currentId
@@ -108,7 +113,7 @@ class Store(context: Context) {
     }
 
     fun addAccount(email: String, name: String): String {
-        val acc = DemoData.newAccount(email, name)
+        val acc = newLocalAccountState(email, name)
         update { it.copy(accounts = it.accounts + acc, currentId = acc.account.id, loggedIn = true) }
         api.accountId = state.currentId
         api.useCloudAuth = false
@@ -124,7 +129,7 @@ class Store(context: Context) {
         }
         update { s ->
             val left = s.accounts.filterNot { it.account.id == id }
-            val accounts = if (left.isEmpty()) listOf(DemoData.mainAccount()) else left
+            val accounts = if (left.isEmpty()) listOf(emptyLocalAccountState()) else left
             AppState(accounts, accounts.first().account.id, s.loggedIn)
         }
         api.accountId = state.currentId
@@ -153,6 +158,7 @@ class Store(context: Context) {
      */
     fun logout() {
         val hadCloud = cloud.isLoggedIn
+        botCreation.clear()
         cloud.clearLocalSession()
         api.useCloudAuth = false
         update { it.copy(loggedIn = false) }
@@ -294,7 +300,7 @@ class Store(context: Context) {
                     }
                 }
             } else {
-                s.accounts + DemoData.cloudAccount(id, email, name, user.initials)
+                s.accounts + cloudAccountState(id, email, name, user.initials)
             }
             s.copy(accounts = accounts, currentId = id, loggedIn = true)
         }
@@ -324,6 +330,20 @@ class Store(context: Context) {
     }
 
     fun current(): AccountState = state.current()
+    val accountId: String get() = state.currentId
+
+    fun createSendOutbox(
+        botId: String,
+        listener: SendOutboxListener,
+    ): SendOutbox = SendOutbox(
+        secure = secure,
+        accountId = state.currentId,
+        botId = botId,
+        sender = TurnSender { entry ->
+            api.startTurn(botId, entry.content, entry.clientTurnId, entry.attachmentIds)
+        },
+        listener = listener,
+    )
 
     fun bot(id: String?): Bot? = current().bots.firstOrNull { it.id == id }
 
@@ -332,26 +352,6 @@ class Store(context: Context) {
     }
 
     // ---------- Bot ----------
-
-    fun addBot(name: String, shape: String, palette: String): String {
-        val id = "b-" + Random.nextInt(100000, 999999)
-        val bot = Bot(
-            id = id, name = name, seed = id, shape = shape, palette = palette,
-            preview = "你好，我是 $name。把你要办的事交给我，我会先拆成任务，再一步步执行。",
-            time = clock(), unread = null, working = false, hero = false,
-            computer = "A 机 · Linux 服务器",
-            messages = listOf(
-                Message(
-                    id = "greet-$id", role = "bot",
-                    text = "你好，我是 $name。把你要办的事交给我，我会先拆成任务，再一步步执行。",
-                    time = clock(),
-                ),
-            ),
-            memories = emptyList(), routines = emptyList(), permissions = emptyMap(), autoMemory = true,
-        )
-        updateCur { it.copy(bots = it.bots + bot) }
-        return id
-    }
 
     fun addMessage(
         botId: String,
@@ -506,7 +506,7 @@ class Store(context: Context) {
                         palette = AvatarMap.toAppPalette(r.palette),
                         preview = r.description.ifEmpty { "远端 Bot 已就绪。" },
                         time = clock(), unread = null, working = false, hero = false,
-                        computer = "云端 · flux-bot",
+                        computer = r.computer,
                         messages = emptyList(), memories = emptyList(), routines = emptyList(),
                         permissions = emptyMap(), autoMemory = true,
                         taskId = r.taskId.takeUnless { it == "null" }.orEmpty(),
@@ -565,36 +565,19 @@ class Store(context: Context) {
         )
     }
 
+    /** 历史请求返回时与当前状态原子归并，避免覆盖请求期间到达的实时消息。 */
+    fun reconcileMessages(botId: String, fresh: List<Message>, currentIds: Set<String>? = null) = updateBot(botId) { bot ->
+        val messages = reconcileHistory(fresh, bot.messages, currentIds)
+        val last = messages.lastOrNull()
+        bot.copy(
+            messages = messages,
+            preview = last?.text?.replace("\n", " ")?.take(46) ?: bot.preview,
+        )
+    }
+
     /** 群聊成员（保持建群时的顺序，忽略已删除或群聊 Bot）。 */
     fun groupMembers(bot: Bot): List<Bot> =
         bot.members.mapNotNull { id -> current().bots.firstOrNull { it.id == id && !it.group } }
-
-    fun addGroup(memberIds: List<String>, name: String?): String? {
-        val members = memberIds.distinct().mapNotNull { id -> bot(id)?.takeIf { !it.group } }
-        if (members.size < 2) return null
-        val id = "g-" + Random.nextInt(100000, 999999)
-        val auto = "群聊 · " + members.take(2).joinToString("、") { it.name } +
-            if (members.size > 2) " 等 ${members.size} 个" else ""
-        val title = name?.trim().orEmpty().ifEmpty { auto }
-        val groupBot = Bot(
-            id = id, name = title, seed = id, shape = "cloud", palette = "sage",
-            preview = "${members.size} 个成员已就位，把任务交给他们。",
-            time = clock(), unread = null, working = false, hero = false,
-            computer = "A 机 · Linux 服务器",
-            messages = listOf(
-                Message(
-                    id = "greet-$id", role = "bot",
-                    text = "群聊建好了，我们 ${members.size} 个都在。把任务发进来，我们分头处理，有结论就贴在群里。",
-                    time = clock(),
-                    sender = members.first().name,
-                ),
-            ),
-            memories = emptyList(), routines = emptyList(), permissions = emptyMap(), autoMemory = true,
-            group = true, members = members.map { it.id },
-        )
-        updateCur { it.copy(bots = it.bots + groupBot) }
-        return id
-    }
 
     fun replaceMessage(botId: String, messageId: String, transform: (Message) -> Message) {
         updateBot(botId) { bot ->

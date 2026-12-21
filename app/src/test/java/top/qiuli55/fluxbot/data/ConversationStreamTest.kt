@@ -133,7 +133,7 @@ class ConversationStreamTest {
             ),
         )
         assertEquals(1, state.messages.size)
-        assertEquals(STREAMING_MESSAGE_ID, state.messages[0].id)
+        assertEquals(streamingMessageId("turn-1"), state.messages[0].id)
         assertEquals("你好", state.messages[0].content)
 
         state = applyConversationEvent(
@@ -163,30 +163,61 @@ class ConversationStreamTest {
     }
 
     @Test
-    fun ignoresDeltasFromAnotherTurn() {
-        var state = beginLocalTurn(createChatStreamState(), "turn-2")
-        state = applyConversationEvent(
-            state,
-            event(1, "assistant_delta", JSONObject().put("turn_id", "turn-1").put("text", "旧")),
-        )
-        assertTrue(state.messages.isEmpty())
-        state = applyConversationEvent(
-            state,
-            event(2, "assistant_delta", JSONObject().put("turn_id", "turn-2").put("text", "新")),
-        )
-        assertEquals("新", state.messages[0].content)
-    }
-
-    @Test
-    fun dropsStaleStreamingBubbleWhenNewLocalTurnStarts() {
+    fun consecutiveTurnsKeepIndependentStreamingReplies() {
         var state = run(
             listOf(
                 event(1, "assistant_start", JSONObject().put("turn_id", "old")),
                 event(2, "assistant_delta", JSONObject().put("turn_id", "old").put("text", "旧")),
+                event(3, "assistant_start", JSONObject().put("turn_id", "new")),
+                event(4, "assistant_delta", JSONObject().put("turn_id", "new").put("text", "新")),
             ),
         )
-        state = beginLocalTurn(state, "new")
-        assertTrue(state.messages.isEmpty())
+        assertEquals(listOf("旧", "新"), streamingMessages(state).map { it.content })
+        state = run(listOf(
+            event(5, "turn.completed", JSONObject().put("turn_id", "old")
+                .put("assistant_message", jsonMessage("reply-old", content = "旧"))),
+            event(6, "turn.completed", JSONObject().put("turn_id", "new")
+                .put("assistant_message", jsonMessage("reply-new", content = "新"))),
+        ), state)
+        assertEquals(listOf("reply-old", "reply-new"), state.messages.map { it.id })
+    }
+
+    @Test
+    fun singleTurnStreamDoesNotAdvanceConversationCursor() {
+        var state = run(listOf(event(10, "user_message", JSONObject().put("message", jsonMessage("u1", "user", "一")))))
+        state = applyConversationEvent(state, event(20, "assistant_delta", JSONObject().put("turn_id", "t1").put("text", "答")), advanceCursor = false)
+        assertEquals(10L, state.cursor.lastSeq)
+        state = applyConversationEvent(state, event(11, "assistant_delta", JSONObject().put("turn_id", "t1").put("text", "流")))
+        assertEquals(11L, state.cursor.lastSeq)
+        assertEquals(listOf("u1", streamingMessageId("t1")), state.messages.map { it.id })
+        assertEquals("答流", state.messages.last().content)
+    }
+
+    @Test
+    fun turnCompletionDoesNotCompleteRunningWorkAndStaleRevisionDoesNotRegress() {
+        val running = JSONObject().put("work_id", "w1").put("revision", 2).put("state", "running").put("title", "检查")
+        val completed = JSONObject().put("work_id", "w1").put("revision", 4).put("state", "completed").put("title", "检查").put("result", JSONObject().put("summary", "已检查 3 项"))
+        var state = run(listOf(
+            event(1, "work.updated", JSONObject().put("work", running)),
+            event(2, "turn.completed", JSONObject().put("turn_id", "t1")),
+            event(3, "work.updated", JSONObject().put("work", completed)),
+            event(4, "work.updated", JSONObject().put("work", running)),
+        ))
+        assertEquals("completed", state.works.single().state)
+        assertEquals("已检查 3 项", state.works.single().result?.summary)
+        assertEquals(4L, state.works.single().revision)
+        assertEquals("completed", state.activeTurns["t1"])
+    }
+
+    @Test
+    fun snapshotRetainsUnconfirmedMessageUntilItsClientTurnAppears() {
+        var state = appendLocalMessage(createChatStreamState(), RemoteMessage(
+            id = "local-turn-1", role = "user", content = "稍后发", clientTurnId = "turn-1",
+        ))
+        state = setConversationMessages(state, listOf(RemoteMessage(id = "u0", role = "user", content = "早前")), snapshotSeq = 5)
+        assertEquals(listOf("u0", "local-turn-1"), state.messages.map { it.id })
+        state = setConversationMessages(state, listOf(RemoteMessage(id = "u0", role = "user", content = "早前"), RemoteMessage(id = "u1", role = "user", content = "稍后发", clientTurnId = "turn-1")), snapshotSeq = 6)
+        assertEquals(listOf("u0", "u1"), state.messages.map { it.id })
     }
 
     // ---------- assistant_message 兼容性 ----------
@@ -336,6 +367,23 @@ class ConversationStreamTest {
         assertEquals("u1", state.messages[0].id)
     }
 
+    @Test
+    fun legacyContentFallbackDoesNotMergeConsecutiveIdenticalMessages() {
+        var state = appendLocalMessage(createChatStreamState(), RemoteMessage(
+            id = "local-1", role = "user", content = "派个活",
+        ))
+        state = applyConversationEvent(state, event(1, "user_message", JSONObject().put(
+            "message", jsonMessage("u1", role = "user", content = "派个活"),
+        )))
+        state = appendLocalMessage(state, RemoteMessage(
+            id = "local-2", role = "user", content = "派个活", clientTurnId = "request-2",
+        ))
+        state = applyConversationEvent(state, event(2, "user_message", JSONObject().put(
+            "message", jsonMessage("u2", role = "user", content = "派个活"),
+        )))
+        assertEquals(listOf("u1", "local-2", "u2"), state.messages.map { it.id })
+    }
+
     // ---------- 子任务 ----------
 
     @Test
@@ -469,6 +517,68 @@ class ConversationStreamTest {
         assertEquals("已完成", state.messages[0].content)
     }
 
+    @Test
+    fun olderSnapshotKeepsLiveWorksNewerRevisionsAndCursor() {
+        val live = RemoteWork(
+            id = "work-live", botId = "bot-1", revision = 8,
+            state = "running", title = "实时工作", actions = listOf("cancel"),
+        )
+        val finished = live.copy(id = "work-finished", revision = 4, state = "completed")
+        var state = applyConversationEvent(
+            createChatStreamState(),
+            TaskStreamEvent(12, "work.updated", JSONObject().put("work", JSONObject()
+                .put("work_id", live.id).put("bot_id", live.botId).put("revision", live.revision)
+                .put("state", live.state).put("title", live.title))),
+        )
+        state = applyConversationEvent(
+            state,
+            TaskStreamEvent(13, "work.updated", JSONObject().put("work", JSONObject()
+                .put("work_id", finished.id).put("bot_id", finished.botId)
+                .put("revision", finished.revision).put("state", finished.state)
+                .put("title", finished.title))),
+        )
+        state = setConversationMessages(
+            state, emptyList(), listOf(finished.copy(revision = 2, state = "running")), 7,
+        )
+        assertEquals(listOf("work-live", "work-finished"), state.works.map { it.id })
+        assertEquals(4, state.works.last().revision)
+        assertEquals(13, state.cursor.lastSeq)
+    }
+
+    @Test
+    fun olderSnapshotKeepsLiveMessagesStreamingReplyAndLocalDraft() {
+        var state = appendLocalMessage(createChatStreamState(), RemoteMessage(
+            id = "local-turn-1", role = "user", content = "待确认", clientTurnId = "turn-1",
+        ))
+        state = applyConversationEvent(state, event(8, "assistant_message", JSONObject()
+            .put("turn_id", "turn-live")
+            .put("message", JSONObject().put("id", "assistant-live").put("role", "assistant").put("content", "实时回复"))))
+        state = applyConversationEvent(state, event(9, "assistant_delta", JSONObject()
+            .put("turn_id", "turn-streaming").put("text", "正在回复")))
+        state = setConversationMessages(state, listOf(
+            RemoteMessage(id = "history", role = "assistant", content = "历史"),
+            RemoteMessage(id = "assistant-live", role = "assistant", content = "旧快照"),
+        ), snapshotSeq = 5)
+        assertEquals(listOf("history", "assistant-live", "local-turn-1", "flux-streaming-assistant-turn-streaming"), state.messages.map { it.id })
+        assertEquals("实时回复", state.messages.first { it.id == "assistant-live" }.content)
+        assertEquals("正在回复", state.messages.last().content)
+        assertEquals(9, state.cursor.lastSeq)
+    }
+
+    @Test
+    fun newerSnapshotReplacesCompletedMessageButKeepsActiveStream() {
+        var state = createChatStreamState(listOf(
+            RemoteMessage(id = "message-1", role = "assistant", content = "旧内容"),
+        ))
+        state = applyConversationEvent(state, event(4, "assistant_delta", JSONObject()
+            .put("turn_id", "turn-streaming").put("text", "继续输出")))
+        state = setConversationMessages(state, listOf(
+            RemoteMessage(id = "message-1", role = "assistant", content = "新内容"),
+        ), snapshotSeq = 5)
+        assertEquals("新内容", state.messages.first().content)
+        assertEquals("继续输出", state.messages.last().content)
+    }
+
     // ---------- 与 App 消息模型互换 ----------
 
     @Test
@@ -489,5 +599,50 @@ class ConversationStreamTest {
         assertEquals("09:30", app.time)
         assertEquals("10:00", back.time)
         assertEquals("st-1", back.payload["subtask_id"])
+    }
+
+    @Test
+    fun historyMergeKeepsMessagesReceivedWhileSnapshotWasInFlight() {
+        val history = Message(id = "history", role = "bot", text = "历史", time = "09:00")
+        val live = Message(id = "live", role = "bot", text = "实时回复", time = "09:01")
+        assertEquals(
+            listOf(history, live),
+            reconcileHistory(listOf(history), listOf(history, live)),
+        )
+    }
+
+    @Test
+    fun historyMergeDoesNotResurrectStaleCacheAndRetainsCurrentPendingMessage() {
+        val history = Message(id = "history", role = "bot", text = "历史", time = "09:00")
+        val pending = Message(id = "local-1", role = "user", text = "待发", time = "09:01")
+        val stale = Message(id = "old-live", role = "bot", text = "旧实时", time = "09:02")
+        val merged = reconcileHistory(
+            listOf(history), listOf(history, pending, stale), setOf("local-1"),
+        )
+        assertEquals(listOf("history", "local-1"), merged.map { it.id })
+    }
+
+    @Test
+    fun legacySnapshotRetainsMessagesReceivedWhileHistoryWasInFlight() {
+        var state = createChatStreamState(listOf(
+            RemoteMessage(id = "old-cache", role = "assistant", content = "缓存"),
+        ))
+        state = applyConversationEvent(state, event(8, "assistant_message", JSONObject()
+            .put("turn_id", "turn-live")
+            .put("message", JSONObject().put("id", "live-reply")
+                .put("role", "assistant").put("content", "实时回复"))))
+        state = setConversationMessages(state, listOf(
+            RemoteMessage(id = "history", role = "assistant", content = "历史"),
+        ))
+        assertEquals(listOf("history", "old-cache", "live-reply"), state.messages.map { it.id })
+        assertEquals(8, state.cursor.lastSeq)
+    }
+
+    @Test
+    fun fastEofKeepsBackoffAndStableConnectionResetsIt() {
+        assertEquals(1_600, nextReconnectDelay(800, 0))
+        assertEquals(3_200, nextReconnectDelay(1_600, 500))
+        assertEquals(5_000, nextReconnectDelay(3_200, 500))
+        assertEquals(800, nextReconnectDelay(5_000, 30_000))
     }
 }

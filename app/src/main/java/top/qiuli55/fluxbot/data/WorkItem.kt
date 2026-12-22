@@ -180,8 +180,8 @@ fun mergeWork(works: List<RemoteWork>, value: JSONObject?): List<RemoteWork> {
 }
 
 private fun redactFluxWork(work: RemoteWork): RemoteWork {
-    val follow = work.fluxFollow
-    if (follow?.sync != "stale" && follow?.sync != "revoked") return work
+    val follow = work.fluxFollow ?: return work
+    if (follow.sync != "stale" && follow.sync != "revoked") return work
     return RemoteWork(
         id = work.id,
         botId = work.botId,
@@ -189,7 +189,7 @@ private fun redactFluxWork(work: RemoteWork): RemoteWork {
         state = if (follow.revoked) "revoked" else work.state,
         actions = if (follow.revoked) emptyList() else work.actions.filter { it == "unfollow" },
         updatedAt = follow.lastConfirmedAt,
-        fluxFollow = follow,
+        fluxFollow = follow.copy(alias = "", openRef = ""),
     )
 }
 

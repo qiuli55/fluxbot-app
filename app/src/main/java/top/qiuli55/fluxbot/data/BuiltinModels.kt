@@ -13,6 +13,10 @@ enum class BuiltinProvisionState(val wireValue: String) {
     PENDING("pending"),
     RETRYING("retrying"),
     READY("ready"),
+    ZERO_BALANCE("zero_balance"),
+    RATE_LIMITED("rate_limited"),
+    UNAVAILABLE("unavailable"),
+    FAILED("failed"),
     BLOCKED("blocked"),
     DISABLED("disabled"),
 }
@@ -25,7 +29,7 @@ data class BuiltinModelStatus(
     val reason: String,
     val balanceMinor: Long?,
     val currency: String,
-    val observedAt: String,
+    val observedAt: String?,
     val models: List<BuiltinModel>,
     val availableActions: List<String>,
     val actionLinks: Map<String, String>,
@@ -141,7 +145,7 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
     val state = BuiltinProvisionState.entries.firstOrNull { it.wireValue == stateValue }
         ?: throw ApiException("账号服务器返回了未知的内置模型状态")
     val reason = root.optionalString("reason")
-    val observedAt = root.requiredString("observed_at")
+    val observedAt = root.optionalString("observed_at").ifBlank { null }
     val balanceMinor = if (root.has("balance_minor") && !root.isNull("balance_minor")) {
         val value = when (val raw = root.opt("balance_minor")) {
             is Int -> raw.toLong()
@@ -215,6 +219,10 @@ fun builtinStatusSummary(view: BuiltinStatusView): String = when {
     else -> when (view.status.state) {
         BuiltinProvisionState.PENDING -> "正在开通内置模型"
         BuiltinProvisionState.RETRYING -> "开通暂时失败，服务端将重试"
+        BuiltinProvisionState.ZERO_BALANCE -> "当前账号额度不足"
+        BuiltinProvisionState.RATE_LIMITED -> "当前账号请求受限"
+        BuiltinProvisionState.UNAVAILABLE -> "内置模型暂时不可用"
+        BuiltinProvisionState.FAILED -> "个人模型服务开通失败"
         BuiltinProvisionState.READY -> {
             if (view.status.balanceMinor == 0L) "额度不足 · ${formatBuiltinBalance(view.status)}"
             else "${formatBuiltinBalance(view.status)} · ${view.status.models.size} 个模型"
@@ -238,6 +246,10 @@ fun builtinSendBlock(bot: Bot, ownerId: String, view: BuiltinStatusView): String
         return when (status.state) {
             BuiltinProvisionState.PENDING -> "内置模型正在开通，请稍后再试"
             BuiltinProvisionState.RETRYING -> "内置模型开通正在重试，请稍后再试"
+            BuiltinProvisionState.ZERO_BALANCE -> "内置模型额度不足，请先充值"
+            BuiltinProvisionState.RATE_LIMITED -> "内置模型请求受限，请稍后再试"
+            BuiltinProvisionState.UNAVAILABLE -> "内置模型暂时不可用，请稍后再试"
+            BuiltinProvisionState.FAILED -> "内置模型开通失败，请稍后重试"
             BuiltinProvisionState.BLOCKED -> status.reason.ifBlank { "内置模型开通被阻塞，请在账户页查看" }
             BuiltinProvisionState.DISABLED -> "内置模型已停用，请重新选择模型"
             BuiltinProvisionState.READY -> null

@@ -85,6 +85,7 @@ data class Bot(
     /** 云端路由模型（空 = 跟随平台默认）；modelKeyId 指向密钥库条目。 */
     val model: String = "",
     val modelKeyId: String = "",
+    val modelSource: String = MODEL_SOURCE_DEFAULT,
 )
 
 data class Settings(
@@ -208,6 +209,7 @@ fun Bot.toJson() = JSONObject()
     .put("library", JSONArray().apply { library.forEach { put(it.toJson()) } })
     .put("model", model)
     .put("modelKeyId", modelKeyId)
+    .put("modelSource", modelSource)
 
 fun botFromJson(o: JSONObject) = Bot(
     id = o.getString("id"), name = o.getString("name"), seed = o.getString("seed"),
@@ -232,6 +234,9 @@ fun botFromJson(o: JSONObject) = Bot(
         ?: emptyList(),
     model = o.optString("model"),
     modelKeyId = o.optString("modelKeyId"),
+    modelSource = o.optString("modelSource").let {
+        if (it == MODEL_SOURCE_KEY || it == MODEL_SOURCE_BUILTIN) it else MODEL_SOURCE_DEFAULT
+    },
 )
 
 fun Settings.toJson() = JSONObject()

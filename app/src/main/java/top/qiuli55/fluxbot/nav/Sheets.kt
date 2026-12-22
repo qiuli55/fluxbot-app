@@ -73,8 +73,15 @@ import top.qiuli55.fluxbot.data.Api
 import top.qiuli55.fluxbot.data.ApiException
 import top.qiuli55.fluxbot.data.Bot
 import top.qiuli55.fluxbot.data.CloudSettings
+import top.qiuli55.fluxbot.data.CustomTabsOAuthBrowser
 import top.qiuli55.fluxbot.data.DeviceLogin
 import top.qiuli55.fluxbot.data.ModelCatalog
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_BUILTIN
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_DEFAULT
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_KEY
+import top.qiuli55.fluxbot.data.BuiltinProvisionState
+import top.qiuli55.fluxbot.data.builtinStatusSummary
+import top.qiuli55.fluxbot.data.formatBuiltinBalance
 import top.qiuli55.fluxbot.data.RemoteConnector
 import top.qiuli55.fluxbot.data.RemoteRoutineDetail
 import top.qiuli55.fluxbot.data.RemoteVaultLogin
@@ -739,11 +746,39 @@ private fun ConnectorSheet(id: String) {
 @Composable
 private fun UsageSheet() {
     val ui = LocalUi.current
+    val store = LocalStore.current
+    val context = LocalContext.current
+    val browser = remember(context) { CustomTabsOAuthBrowser(context) }
+    val view = store.builtinStatus
+    val status = view.status
+    LaunchedEffect(Unit) { store.refreshBuiltinStatus() }
     SheetFrame("用量") {
-        SheetHint("当前服务端尚未提供可核实的用量数据。这里不会展示估算额度或设备用量。", top = 0)
-        Spacer(Modifier.height(16.dp))
-        SecondaryButton("管理订阅") {
-            ui.sheet = Sheet.Subscription
+        SheetHint(builtinStatusSummary(view), top = 0)
+        if (status != null) {
+            SheetHint("余额：${formatBuiltinBalance(status)}")
+            SheetHint("数据时间：${status.observedAt}")
+            if (status.reason.isNotBlank()) SheetHint(status.reason)
+        }
+        if (view.error.isNotBlank()) SheetHint("查询失败：${view.error}")
+        status?.actionLinks?.get("usage_records")?.takeIf {
+            "usage_records" in status.availableActions
+        }?.let { url ->
+            Spacer(Modifier.height(16.dp))
+            SecondaryButton("查看用量记录") {
+                runCatching { browser.open(url) }
+                    .onFailure { ui.showToast("没有可以打开浏览器的应用") }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton("重新查询") { store.refreshBuiltinStatus() }
+        status?.actionLinks?.get("recharge")?.takeIf {
+            "recharge" in status.availableActions
+        }?.let { url ->
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("充值") {
+                runCatching { browser.open(url) }
+                    .onFailure { ui.showToast("没有可以打开浏览器的应用") }
+            }
         }
     }
 }
@@ -823,10 +858,11 @@ private fun ModelSheet(botId: String) {
         loading = false
     }
 
-    fun apply(model: String, keyId: String, label: String) {
+    fun apply(model: String, keyId: String, label: String, source: String = MODEL_SOURCE_DEFAULT) {
         val oldModel = bot.model
         val oldKey = bot.modelKeyId
-        store.setModel(botId, model, keyId)
+        val oldSource = bot.modelSource
+        store.setModel(botId, model, keyId, source)
         ui.haptic(8)
         // 用页面级作用域：底部弹层被关掉也不会中断请求，更不会误判成失败
         ui.scope.launch {
@@ -846,28 +882,53 @@ private fun ModelSheet(botId: String) {
                 if (ui.sheet is Sheet.Model) ui.closeSheet()
                 ui.showToast("已切换到 $label")
             } else {
-                store.setModel(botId, oldModel, oldKey)
+                store.setModel(botId, oldModel, oldKey, oldSource)
                 ui.showToast("切换失败：" + errors.joinToString("；"))
             }
         }
     }
 
     SheetFrame("模型") {
-        SheetHint("列表来自云端密钥库；选中的是这个 Bot 的路由模型。", top = 0)
+        SheetHint("选择这个 Bot 的路由模型。内置模型使用 Flux 账号的统一额度。", top = 0)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
         OptionRow(
             title = "跟随默认",
             sub = "平台默认通道 · ${catalog?.defaultModel?.ifBlank { "运行时默认" } ?: "读取中"}",
-            selected = bot.model.isBlank(),
-        ) { apply("", "", "跟随默认") }
+            selected = bot.modelSource == MODEL_SOURCE_DEFAULT,
+        ) { apply("", "", "跟随默认", MODEL_SOURCE_DEFAULT) }
+        val builtin = store.builtinStatus
+        builtin.status?.models.orEmpty().forEach { option ->
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
+            OptionRow(
+                title = option.displayName,
+                sub = "Flux 内置模型 · ${builtinStatusSummary(builtin)}",
+                selected = bot.modelSource == MODEL_SOURCE_BUILTIN && bot.model == option.id,
+            ) { apply(option.id, "", option.displayName, MODEL_SOURCE_BUILTIN) }
+        }
+        if (!store.cloud.isLoggedIn || builtin.status == null) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
+            OptionRow(
+                title = "Flux 内置模型",
+                sub = builtinStatusSummary(builtin),
+                chevron = true,
+            ) {
+                if (store.cloud.isLoggedIn) store.refreshBuiltinStatus()
+                else ui.showToast("请先登录 Flux 账号；聊天草稿会保留，登录后需重新确认发送")
+            }
+        }
         catalog?.options.orEmpty().forEach { option ->
             Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
             OptionRow(
                 title = option.model,
                 sub = "来自密钥库 · ${option.keyName}",
-                selected = bot.model == option.model && bot.modelKeyId == option.keyId,
-            ) { apply(option.model, option.keyId, option.model) }
+                selected = bot.modelSource == MODEL_SOURCE_KEY &&
+                    bot.model == option.model && bot.modelKeyId == option.keyId,
+            ) { apply(option.model, option.keyId, option.model, MODEL_SOURCE_KEY) }
+        }
+        if (builtin.error.isNotBlank()) SheetHint("内置模型暂不可用：${builtin.error}", top = 12)
+        if (builtin.status?.state == BuiltinProvisionState.READY && builtin.status.models.isEmpty()) {
+            SheetHint("当前账号暂无可用内置模型。", top = 12)
         }
         when {
             loading -> SheetHint("正在从云端读取模型…", top = 12)

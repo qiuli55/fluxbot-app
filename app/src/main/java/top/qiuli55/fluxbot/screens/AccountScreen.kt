@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.qiuli55.fluxbot.data.RemoteConnector
+import top.qiuli55.fluxbot.data.builtinStatusSummary
 import top.qiuli55.fluxbot.nav.LocalStore
 import top.qiuli55.fluxbot.nav.LocalUi
 import top.qiuli55.fluxbot.nav.Route
@@ -57,6 +58,7 @@ fun AccountScreen() {
     val sheetOpen = ui.sheet != null
     LaunchedEffect(account.id, sheetOpen) {
         if (sheetOpen) return@LaunchedEffect
+        store.refreshBuiltinStatus()
         connectorsFailed = false
         runCatching { store.api.listConnectors() }
             .onSuccess { connectors = it }
@@ -131,7 +133,14 @@ fun AccountScreen() {
                 }
                 ItemRow(
                     title = "用量",
-                    sub = "当前节点尚未提供用量记录",
+                    sub = builtinStatusSummary(store.builtinStatus),
+                    trailing = { RowChevron() },
+                    showDivider = true,
+                    onClick = { ui.sheet = Sheet.Usage },
+                )
+                ItemRow(
+                    title = "内置模型",
+                    sub = builtinStatusSummary(store.builtinStatus),
                     trailing = { RowChevron() },
                     showDivider = true,
                     onClick = { ui.sheet = Sheet.Usage },

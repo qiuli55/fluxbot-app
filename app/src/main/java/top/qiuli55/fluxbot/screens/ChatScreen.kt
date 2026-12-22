@@ -111,6 +111,7 @@ import org.json.JSONObject
 import top.qiuli55.fluxbot.data.ComponentAction
 import top.qiuli55.fluxbot.data.ComponentNode
 import top.qiuli55.fluxbot.data.Message
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_BUILTIN
 import top.qiuli55.fluxbot.data.PendingDecision
 import top.qiuli55.fluxbot.data.OutboxEntry
 import top.qiuli55.fluxbot.data.RemoteTurn
@@ -163,7 +164,11 @@ fun ChatScreen(botId: String) {
     }
 
     val messages = bot.messages
-    var input by remember { mutableStateOf("") }
+    var input by remember(store.accountId, botId) { mutableStateOf(store.loadChatDraft(botId)) }
+    LaunchedEffect(store.accountId, botId, input) {
+        store.saveChatDraft(botId, input)
+    }
+    LaunchedEffect(botId, store.accountId) { store.refreshBuiltinStatus() }
     var typing by remember { mutableStateOf(false) }
     var pendingDecision by remember(botId) { mutableStateOf<PendingDecision?>(null) }
     var approving by remember(botId) { mutableStateOf(false) }
@@ -835,6 +840,14 @@ fun ChatScreen(botId: String) {
         val text = raw.trim()
         if ((text.isEmpty() && attachmentIds.isEmpty()) || bot.group) return
         val submittedAttachments = attachments.filter { it.uploadId in attachmentIds }
+        store.saveChatDraft(botId, raw)
+        store.builtinSendBlock(bot)?.let { reason ->
+            ui.showToast(reason)
+            if (bot.modelSource == MODEL_SOURCE_BUILTIN && !store.cloud.isLoggedIn) {
+                ui.reset(Route.Login)
+            }
+            return
+        }
         // 用户在输入框直接发言：此前还没作答的选择卡视为跳过，之后不可再提交。
         store.skipPendingChoices(botId)
         input = ""

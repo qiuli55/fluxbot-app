@@ -29,13 +29,20 @@ class Store(context: Context) {
     val cloudSettings = CloudSettings(appContext)
 
     /** Flux 账号云登录态：加密持久化、提前续期、401 单飞刷新。 */
+    private val cloudClient = CloudClient(UrlConnectionHttpTransport()) { cloudSettings.baseUrl }
+
     val cloud = CloudAuthManager(
-        client = CloudClient(UrlConnectionHttpTransport()) { cloudSettings.baseUrl },
+        client = cloudClient,
         tokenStore = SecureCloudTokenStore(secure),
         scope = cloudScope,
         logger = { message -> Log.d("FluxBot/Cloud", message) },
         onSessionExpired = { onCloudSessionExpired() },
     )
+
+    val builtinModels = BuiltinModelRepository(cloud, cloudClient)
+    private val chatDrafts = ChatDraftStore(secure)
+    var builtinStatus by mutableStateOf(BuiltinStatusView())
+        private set
 
     val api = Api(
         appContext,
@@ -107,6 +114,8 @@ class Store(context: Context) {
     }
 
     fun switchAccount(id: String) {
+        builtinModels.clear()
+        builtinStatus = BuiltinStatusView()
         update { it.copy(currentId = id, loggedIn = true) }
         api.accountId = id
         api.useCloudAuth = cloud.isLoggedIn && id == cloudAccountId()
@@ -121,6 +130,8 @@ class Store(context: Context) {
     }
 
     fun deleteAccount(id: String) {
+        builtinModels.clear()
+        builtinStatus = BuiltinStatusView()
         // 该账号名下的访问令牌与全部保管库密文一并销毁
         secure.removePrefix("acc.$id.")
         if (id == cloudAccountId()) {
@@ -139,6 +150,8 @@ class Store(context: Context) {
 
     /** 用 Flux 账号登录；成功后把本机账户切到该云用户。 */
     suspend fun loginCloud(identifier: String, password: String) {
+        builtinModels.clear()
+        builtinStatus = BuiltinStatusView()
         adoptCloudSession(cloud.login(identifier, password))
     }
 
@@ -149,6 +162,8 @@ class Store(context: Context) {
         username: String? = null,
         displayName: String? = null,
     ) {
+        builtinModels.clear()
+        builtinStatus = BuiltinStatusView()
         adoptCloudSession(cloud.register(email, password, username, displayName))
     }
 
@@ -159,6 +174,8 @@ class Store(context: Context) {
     fun logout() {
         val hadCloud = cloud.isLoggedIn
         botCreation.clear()
+        builtinModels.clear()
+        builtinStatus = BuiltinStatusView()
         cloud.clearLocalSession()
         api.useCloudAuth = false
         update { it.copy(loggedIn = false) }
@@ -213,6 +230,7 @@ class Store(context: Context) {
      * 稍等一个回跳窗口后按「已取消登录」处理。成功回跳会先进入 Completing，不受影响。
      */
     fun onHostResumed() {
+        refreshBuiltinStatus()
         val starting = oauthState as? OAuthState.Starting ?: return
         val generation = oauthGeneration
         cloudScope.launch {
@@ -306,6 +324,7 @@ class Store(context: Context) {
         }
         api.accountId = id
         api.useCloudAuth = true
+        refreshBuiltinStatus()
     }
 
     /** 冷启动时恢复上次的云账号；本机账户数据沿用，身份字段以云端返回为准。 */
@@ -318,6 +337,8 @@ class Store(context: Context) {
         cloud.cachedUser()?.let { "cloud-${it.id}" }.orEmpty()
 
     private fun onCloudSessionExpired() {
+        builtinModels.clear()
+        builtinStatus = BuiltinStatusView()
         cloudScope.launch(Dispatchers.Main.immediate) {
             api.useCloudAuth = false
             if (state.loggedIn) update { it.copy(loggedIn = false) }
@@ -331,6 +352,31 @@ class Store(context: Context) {
 
     fun current(): AccountState = state.current()
     val accountId: String get() = state.currentId
+
+    fun refreshBuiltinStatus() {
+        val ownerId = cloudAccountId()
+        if (ownerId.isBlank() || state.currentId != ownerId) {
+            builtinModels.clear()
+            builtinStatus = BuiltinStatusView()
+            return
+        }
+        builtinStatus = builtinModels.view(ownerId).copy(loading = true)
+        cloudScope.launch {
+            val view = builtinModels.refresh(ownerId)
+            withContext(Dispatchers.Main.immediate) {
+                if (cloudAccountId() == ownerId && state.currentId == ownerId) builtinStatus = view
+            }
+        }
+    }
+
+    fun loadChatDraft(botId: String): String = chatDrafts.load(state.currentId, botId)
+
+    fun saveChatDraft(botId: String, text: String) {
+        chatDrafts.save(state.currentId, botId, text)
+    }
+
+    fun builtinSendBlock(bot: Bot): String? =
+        builtinSendBlock(bot, cloudAccountId().takeIf { state.currentId == it }.orEmpty(), builtinStatus)
 
     fun createSendOutbox(
         botId: String,
@@ -602,8 +648,14 @@ class Store(context: Context) {
     fun setComputer(botId: String, name: String) = updateBot(botId) { it.copy(computer = name) }
 
     /** 记住这个 Bot 的路由模型（空 model = 跟随平台默认）。 */
-    fun setModel(botId: String, model: String, keyId: String = "") =
-        updateBot(botId) { it.copy(model = model, modelKeyId = keyId) }
+    fun setModel(
+        botId: String,
+        model: String,
+        keyId: String = "",
+        source: String = if (keyId.isBlank()) MODEL_SOURCE_DEFAULT else MODEL_SOURCE_KEY,
+    ) = updateBot(botId) {
+        it.copy(model = model, modelKeyId = keyId, modelSource = source)
+    }
 
     fun removeMessage(botId: String, msgId: String) = updateBot(botId) {
         it.copy(messages = it.messages.filterNot { m -> m.id == msgId })

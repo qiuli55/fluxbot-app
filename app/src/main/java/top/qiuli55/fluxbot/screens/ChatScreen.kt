@@ -52,6 +52,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
@@ -116,6 +117,8 @@ import top.qiuli55.fluxbot.data.PendingDecision
 import top.qiuli55.fluxbot.data.OutboxEntry
 import top.qiuli55.fluxbot.data.RemoteTurn
 import top.qiuli55.fluxbot.data.RemoteWork
+import top.qiuli55.fluxbot.data.canOpenFlux
+import top.qiuli55.fluxbot.data.fluxOpenUri
 import top.qiuli55.fluxbot.data.SendOutbox
 import top.qiuli55.fluxbot.data.SendOutboxListener
 import top.qiuli55.fluxbot.data.advanceConversationCursor
@@ -188,6 +191,12 @@ fun ChatScreen(botId: String) {
     var workBusy by remember(botId) { mutableStateOf("") }
     var workError by remember(botId) { mutableStateOf("") }
     var stopPickerOpen by remember(botId) { mutableStateOf(false) }
+    var claimOpen by remember(botId) { mutableStateOf(false) }
+    var claimInput by remember(botId) { mutableStateOf("") }
+    var claimBusy by remember(botId) { mutableStateOf(false) }
+    var followSupported by remember(botId) { mutableStateOf(false) }
+    var claimNonce by remember(botId) { mutableIntStateOf(0) }
+    val claimRequestId = remember(botId) { UUID.randomUUID().toString() }
     var followNextSend by remember(botId) { mutableStateOf(false) }
     val workActionIds = remember(botId) { mutableMapOf<String, String>() }
     val listState = rememberLazyListState()
@@ -196,6 +205,12 @@ fun ChatScreen(botId: String) {
     val uploadingAttachments = remember(botId) { mutableSetOf<String>() }
 
     val remoteChat = bot.remote && !bot.group && bot.id.isNotBlank()
+
+    LaunchedEffect(botId, remoteChat) {
+        followSupported = remoteChat && runCatching {
+            store.api.nodeFeatures().features["flux_follow_v1"] == true
+        }.getOrDefault(false)
+    }
 
     fun uploadAttachment(key: String) {
         val item = attachments.firstOrNull { it.key == key } ?: return
@@ -388,6 +403,72 @@ fun ChatScreen(botId: String) {
                 workError = e.message ?: "决定暂未确认，请重试"
             } finally {
                 workBusy = ""
+            }
+        }
+    }
+
+    fun openFlux(work: RemoteWork) {
+        if (!canOpenFlux(work)) {
+            workError = "这份分享已过期或暂时未同步，请先恢复连接"
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fluxOpenUri(work.fluxFollow!!.openRef)))
+        runCatching { context.startActivity(intent) }.onFailure {
+            workError = "未找到 Flux 应用，请在已安装 Flux 的设备上打开原任务"
+        }
+    }
+
+    fun unfollow(work: RemoteWork) {
+        val follow = work.fluxFollow ?: return
+        if (workBusy.isNotEmpty() || "unfollow" !in work.actions) return
+        workBusy = work.id + "unfollow"
+        ui.scope.launch {
+            try {
+                store.api.unfollowFluxLink(follow.linkRef)
+                val redacted = RemoteWork(
+                    id = work.id,
+                    botId = work.botId,
+                    revision = work.revision,
+                    state = "revoked",
+                    fluxFollow = follow.copy(sync = "revoked", revoked = true, openRef = ""),
+                )
+                streamState = setConversationMessages(
+                    streamState,
+                    streamState.messages,
+                    emptyList(),
+                )
+                streamState = streamState.copy(
+                    works = streamState.works.map { if (it.id == work.id) redacted else it },
+                )
+                refreshConversation()
+                ui.showToast("已停止关注")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workError = e.message ?: "停止关注暂未确认，请重试"
+            } finally {
+                workBusy = ""
+            }
+        }
+    }
+
+    fun claimFluxLink() {
+        val invite = claimInput.trim()
+        if (invite.isBlank() || claimBusy) return
+        claimBusy = true
+        ui.scope.launch {
+            try {
+                store.api.claimFluxLink(invite, claimRequestId)
+                refreshConversation()
+                claimInput = ""
+                claimOpen = false
+                ui.showToast("已关联到这段私聊")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workError = e.message ?: "邀请暂未确认，请重试"
+            } finally {
+                claimBusy = false
             }
         }
     }
@@ -851,6 +932,7 @@ fun ChatScreen(botId: String) {
         // 用户在输入框直接发言：此前还没作答的选择卡视为跳过，之后不可再提交。
         store.skipPendingChoices(botId)
         input = ""
+        store.clearChatDraft(botId)
         if (attachmentIds.isNotEmpty()) {
             attachments.forEach { uploadingAttachments.remove(it.key) }
             attachments = emptyList()
@@ -1047,13 +1129,25 @@ fun ChatScreen(botId: String) {
                     },
                 )
             }
-            streamState.works.forEach { work ->
+            streamState.works.filter { it.fluxFollow?.sync != "revoked" }.forEach { work ->
                 item(key = "work-${work.id}") {
                     RemoteWorkCard(
                         work = work,
                         busy = workBusy.isNotEmpty(),
                         onAction = { action, deliveryId -> performWorkAction(work, action, deliveryId) },
                         onChoose = { chooseWorkOption(work, it) },
+                        onOpenFlux = { openFlux(work) },
+                        onUnfollow = { unfollow(work) },
+                    )
+                }
+            }
+            if (followSupported) {
+                item(key = "flux-claim-entry") {
+                    Text(
+                        "连接 Flux 任务",
+                        color = Flux.accent,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { claimNonce += 1; claimOpen = true }.padding(12.dp),
                     )
                 }
             }
@@ -1214,6 +1308,27 @@ fun ChatScreen(botId: String) {
             confirmButton = {
                 Text("取消", color = Flux.text2, modifier = Modifier.clickable { stopPickerOpen = false }.padding(12.dp))
             },
+        )
+    }
+    if (claimOpen) {
+        AlertDialog(
+            onDismissRequest = { claimOpen = false },
+            title = { Text("连接 Flux 任务") },
+            text = {
+                Column {
+                    Text("在 Flux 的任务分享界面获取一次性邀请。邀请不会发送到聊天中。", color = Flux.text3, fontSize = 12.sp)
+                    key(claimNonce) { BasicTextField(
+                        value = claimInput,
+                        onValueChange = { claimInput = it },
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).background(Flux.panel3).padding(12.dp),
+                        textStyle = TextStyle(color = Flux.text, fontSize = 14.sp),
+                    ) }
+                }
+            },
+            confirmButton = {
+                Text(if (claimBusy) "正在核对…" else "核对并连接", color = if (claimInput.isBlank() || claimBusy) Flux.text4 else Flux.accent, modifier = Modifier.clickable(enabled = claimInput.isNotBlank() && !claimBusy) { claimFluxLink() }.padding(12.dp))
+            },
+            dismissButton = { Text("取消", color = Flux.text3, modifier = Modifier.clickable { claimOpen = false }.padding(12.dp)) },
         )
     }
 }

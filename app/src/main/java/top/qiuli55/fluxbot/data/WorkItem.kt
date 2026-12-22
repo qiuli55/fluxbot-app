@@ -2,6 +2,7 @@ package top.qiuli55.fluxbot.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import android.net.Uri
 
 data class WorkProgress(val done: Int = 0, val total: Int? = null)
 data class WorkCheck(val targetId: String = "", val outcome: String = "", val evidenceRef: String = "")
@@ -16,6 +17,43 @@ data class WorkDelivery(
     val status: String = "",
     val error: String = "",
 )
+
+data class FluxFollow(
+    val linkRef: String,
+    val bindingGeneration: Long,
+    val alias: String = "",
+    val openRef: String = "",
+    val sourceRevision: Long,
+    val sync: String,
+    val lastConfirmedAt: String = "",
+    val delivery: String,
+    val revoked: Boolean = false,
+)
+
+fun parseFluxFollow(value: JSONObject?): FluxFollow? {
+    if (value == null) return null
+    val linkRef = value.optStringOrEmpty("link_ref")
+    val sourceRevision = value.optLong("source_revision", -1)
+    val generation = value.optLong("binding_generation", -1)
+    val sync = value.optStringOrEmpty("sync")
+    val delivery = value.optStringOrEmpty("delivery")
+    if (linkRef.isBlank() || sourceRevision < 0 || generation < 0 ||
+        sync !in setOf("fresh", "stale", "revoked") ||
+        delivery !in setOf("none", "pending", "delivered", "failed", "unknown")
+    ) return null
+    val revoked = sync == "revoked" || value.optBoolean("revoked")
+    return FluxFollow(
+        linkRef = linkRef,
+        bindingGeneration = generation,
+        alias = value.optStringOrEmpty("alias"),
+        openRef = if (revoked || sync == "stale") "" else value.optStringOrEmpty("open_ref"),
+        sourceRevision = sourceRevision,
+        sync = sync,
+        lastConfirmedAt = value.optStringOrEmpty("last_confirmed_at"),
+        delivery = delivery,
+        revoked = revoked,
+    )
+}
 
 data class WorkDecision(
     val decisionId: String,
@@ -45,6 +83,7 @@ data class RemoteWork(
     val decision: WorkDecision? = null,
     val updatedAt: String = "",
     val error: String = "",
+    val fluxFollow: FluxFollow? = null,
 )
 
 private fun parseWorkDecision(value: JSONObject?): WorkDecision? {
@@ -104,6 +143,11 @@ fun parseRemoteWork(value: JSONObject?): RemoteWork? {
     val actions = value.optJSONArray("actions")?.let { array ->
         (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
     }.orEmpty()
+    val rawFollow = value.opt("flux_follow")
+    val follow = parseFluxFollow(value.optJSONObject("flux_follow")) ?: if (rawFollow != null && rawFollow != JSONObject.NULL) FluxFollow(
+        linkRef = "", bindingGeneration = 0, sourceRevision = 0,
+        sync = "revoked", delivery = "unknown", revoked = true,
+    ) else null
     return RemoteWork(
         id = id,
         botId = value.optString("bot_id"),
@@ -121,13 +165,36 @@ fun parseRemoteWork(value: JSONObject?): RemoteWork? {
         decision = parseWorkDecision(value.optJSONObject("decision")),
         updatedAt = value.optString("updated_at"),
         error = value.optString("error"),
+        fluxFollow = follow,
     )
 }
 
 fun mergeWork(works: List<RemoteWork>, value: JSONObject?): List<RemoteWork> {
     val work = parseRemoteWork(value) ?: return works
     val index = works.indexOfFirst { it.id == work.id }
-    if (index < 0) return works + work
+    if (index < 0) return works + redactFluxWork(work)
     if (works[index].revision >= work.revision) return works
-    return works.toMutableList().also { it[index] = work }
+    return works.toMutableList().also {
+        it[index] = redactFluxWork(work)
+    }
 }
+
+private fun redactFluxWork(work: RemoteWork): RemoteWork {
+    val follow = work.fluxFollow
+    if (follow?.sync != "stale" && follow?.sync != "revoked") return work
+    return RemoteWork(
+        id = work.id,
+        botId = work.botId,
+        revision = work.revision,
+        state = if (follow.revoked) "revoked" else work.state,
+        actions = if (follow.revoked) emptyList() else work.actions.filter { it == "unfollow" },
+        updatedAt = follow.lastConfirmedAt,
+        fluxFollow = follow,
+    )
+}
+
+fun canOpenFlux(work: RemoteWork): Boolean =
+    work.fluxFollow?.let { it.sync == "fresh" && !it.revoked && it.openRef.isNotBlank() } == true &&
+        "open_flux" in work.actions
+
+fun fluxOpenUri(openRef: String): String = "flux://work/open?ref=${Uri.encode(openRef)}"

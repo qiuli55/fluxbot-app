@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.qiuli55.fluxbot.data.RemoteWork
 import top.qiuli55.fluxbot.data.WorkDelivery
+import top.qiuli55.fluxbot.data.canOpenFlux
 import top.qiuli55.fluxbot.ui.FIcon
 import top.qiuli55.fluxbot.ui.Flux
 import top.qiuli55.fluxbot.ui.Pill
@@ -63,11 +64,14 @@ internal fun RemoteWorkCard(
     busy: Boolean,
     onAction: (String, String) -> Unit,
     onChoose: (String) -> Unit,
+    onOpenFlux: () -> Unit,
+    onUnfollow: () -> Unit,
 ) {
     var expanded by remember(work.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(16.dp)
     val failed = work.state == "failed" || work.state == "interrupted"
-    val progress = work.progress?.let { current ->
+    val offline = work.fluxFollow?.sync == "stale"
+    val progress = if (offline) "等待恢复连接" else work.progress?.let { current ->
         current.total?.let { total -> "已完成 ${current.done}/$total" }
     } ?: workStateLabel(work.state)
     Column(
@@ -92,7 +96,7 @@ internal fun RemoteWorkCard(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    work.title.ifBlank { "交给你的工作" },
+                    if (offline) "Flux 工作（上次同步）" else work.title.ifBlank { "交给你的工作" },
                     color = Flux.text,
                     fontSize = 14.sp,
                     fontWeight = FontWeight(560),
@@ -103,7 +107,7 @@ internal fun RemoteWorkCard(
             Spacer(Modifier.width(8.dp))
             FIcon(if (expanded) FIcon.ChevronDown else FIcon.ChevronRight, 16.dp, Flux.text4)
         }
-        work.result?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
+        work.result?.summary?.takeIf { it.isNotBlank() && !offline }?.let { summary ->
             SelectionContainer(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
                 Text(summary, color = Flux.text2, fontSize = 13.sp, lineHeight = 20.sp)
             }
@@ -115,6 +119,25 @@ internal fun RemoteWorkCard(
                 fontSize = 11.sp,
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
             )
+        }
+        work.fluxFollow?.let { follow ->
+            if (follow.alias.isNotBlank()) {
+                Text("来自 Flux · ${follow.alias}", color = Flux.text3, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp))
+            }
+            if (follow.sync == "stale") {
+                Text(
+                    "连接已中断，仅保留上次同步状态${if (follow.lastConfirmedAt.isBlank()) "" else " · ${follow.lastConfirmedAt}"}",
+                    color = Flux.danger,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                )
+            }
+            if (offline) {
+                Text("离线时不展示标题、摘要或项目细节。恢复连接并重新核权后更新。", color = Flux.text3, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 14.dp))
+            }
+            if (follow.delivery == "failed") {
+                Text("工作已完成，提醒发送失败", color = Flux.danger, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp))
+            }
         }
         work.error.takeIf { it.isNotBlank() }?.let { error ->
             Text(error, color = Flux.danger, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp))
@@ -159,8 +182,15 @@ internal fun RemoteWorkCard(
                     }
                 }
             }
+            if ("open_flux" in work.actions) {
+                WorkAction("在 Flux 查看", !busy && canOpenFlux(work), primary = true, onClick = onOpenFlux)
+            }
+            if ("remind_later" in work.actions) {
+                WorkAction("稍后提醒（待联调）", enabled = false) {}
+            }
+            if ("unfollow" in work.actions) WorkAction("停止关注", !busy, onClick = onUnfollow)
         }
-        if (expanded) WorkDetails(work)
+        if (expanded && !offline) WorkDetails(work)
     }
 }
 
@@ -176,10 +206,10 @@ private fun WorkAction(
         fontSize = 12.sp,
         color = if (enabled) {
             if (primary) Flux.ink else Flux.text
-        } else Flux.text4,
+        } else Flux.text3,
         modifier = Modifier
             .clip(RoundedCornerShape(15.dp))
-            .background(if (primary && enabled) Flux.accent else Flux.panel3)
+            .background(if (primary && enabled) Flux.accent else if (enabled) Flux.panel3 else Flux.panel2)
             .border(1.dp, if (primary && enabled) Flux.accent else Flux.line, RoundedCornerShape(15.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),

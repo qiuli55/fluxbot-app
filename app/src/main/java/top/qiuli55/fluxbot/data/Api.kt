@@ -1,5 +1,7 @@
 package top.qiuli55.fluxbot.data
 
+import android.net.Uri
+
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -820,6 +822,21 @@ class Api internal constructor(
             request("GET", "/api/v1/works/$workId", null)
                 .optJSONObject("data")?.optJSONObject("work"),
         )
+    }
+
+    suspend fun claimFluxLink(invite: String, clientRequestId: String): RemoteWork? =
+        withContext(Dispatchers.IO) {
+            parseRemoteWork(
+                request("POST", "/api/v1/flux-links/claim", JSONObject()
+                    .put("invite", invite)
+                    .put("client_request_id", clientRequestId))
+                    .optJSONObject("data")?.optJSONObject("work"),
+            )
+        }
+
+    suspend fun unfollowFluxLink(linkRef: String): Unit = withContext(Dispatchers.IO) {
+        request("DELETE", "/api/v1/flux-links/${Uri.encode(linkRef)}", null)
+        Unit
     }
 
     suspend fun workAction(

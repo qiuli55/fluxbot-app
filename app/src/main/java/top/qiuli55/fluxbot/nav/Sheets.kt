@@ -756,7 +756,7 @@ private fun UsageSheet() {
         SheetHint(builtinStatusSummary(view), top = 0)
         if (status != null) {
             SheetHint("余额：${formatBuiltinBalance(status)}")
-            SheetHint("数据时间：${status.observedAt}")
+            SheetHint("数据时间：${status.observedAt ?: "未提供"}")
             if (status.reason.isNotBlank()) SheetHint(status.reason)
         }
         if (view.error.isNotBlank()) SheetHint("查询失败：${view.error}")
@@ -771,8 +771,8 @@ private fun UsageSheet() {
         }
         Spacer(Modifier.height(12.dp))
         SecondaryButton("重新查询") { store.refreshBuiltinStatus() }
-        status?.actionLinks?.get("recharge")?.takeIf {
-            "recharge" in status.availableActions
+        status?.actionLinks?.get("top_up")?.takeIf {
+            "top_up" in status.availableActions
         }?.let { url ->
             Spacer(Modifier.height(8.dp))
             SecondaryButton("充值") {

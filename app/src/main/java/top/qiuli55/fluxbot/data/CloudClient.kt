@@ -80,7 +80,7 @@ class CloudClient(
         parseCloudMe(call("GET", "/api/auth/me", null, accessToken))
     }
 
-    /** Proposed contract. The response contains status and capabilities, never a managed key. */
+    /** Account-cloud status. The response contains status and capabilities, never a managed key. */
     suspend fun builtinModelsStatus(accessToken: String): BuiltinModelStatus =
         withContext(Dispatchers.IO) {
             parseBuiltinModelStatus(call("GET", "/api/me/builtin-models/status", null, accessToken))

@@ -1,0 +1,197 @@
+[
+  {
+    "wire": {
+      "state": "ready",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": "2026-12-22T15:42:22.903863Z",
+      "models": [
+        {
+          "id": "flux-chat",
+          "display_name": "flux-chat"
+        }
+      ],
+      "available_actions": [
+        "refresh"
+      ],
+      "action_links": {}
+    },
+    "actions": [
+      "refresh"
+    ],
+    "links": {}
+  },
+  {
+    "wire": {
+      "state": "zero_balance",
+      "reason": "",
+      "balance_minor": 0,
+      "currency": "CNY",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "top_up",
+        "refresh"
+      ],
+      "action_links": {
+        "top_up": "https://account.example.test/billing"
+      }
+    },
+    "actions": [
+      "top_up",
+      "refresh"
+    ],
+    "links": {
+      "top_up": "https://account.example.test/billing"
+    }
+  },
+  {
+    "wire": {
+      "state": "rate_limited",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "recharge",
+        "usage_records"
+      ],
+      "action_links": {
+        "recharge": "https://account.example.test/top",
+        "usage_records": "https://account.example.test/log"
+      }
+    },
+    "actions": [
+      "top_up",
+      "usage_records"
+    ],
+    "links": {
+      "top_up": "https://account.example.test/top",
+      "usage_records": "https://account.example.test/log"
+    }
+  },
+  {
+    "wire": {
+      "state": "blocked",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "usage_records",
+        "recharge",
+        "refresh",
+        "top_up",
+        "future",
+        "refresh"
+      ],
+      "action_links": {
+        "recharge": "https://account.example.test/legacy",
+        "top_up": "https://account.example.test/canonical",
+        "future": "https://account.example.test/ignored",
+        "refresh": "https://account.example.test/status"
+      }
+    },
+    "actions": [
+      "usage_records",
+      "top_up",
+      "refresh"
+    ],
+    "links": {
+      "top_up": "https://account.example.test/canonical"
+    }
+  },
+  {
+    "wire": {
+      "state": "pending",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "refresh"
+      ],
+      "action_links": {}
+    },
+    "actions": [
+      "refresh"
+    ],
+    "links": {}
+  },
+  {
+    "wire": {
+      "state": "retrying",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "refresh"
+      ],
+      "action_links": {}
+    },
+    "actions": [
+      "refresh"
+    ],
+    "links": {}
+  },
+  {
+    "wire": {
+      "state": "unavailable",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "refresh"
+      ],
+      "action_links": {}
+    },
+    "actions": [
+      "refresh"
+    ],
+    "links": {}
+  },
+  {
+    "wire": {
+      "state": "disabled",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "refresh"
+      ],
+      "action_links": {}
+    },
+    "actions": [
+      "refresh"
+    ],
+    "links": {}
+  },
+  {
+    "wire": {
+      "state": "failed",
+      "reason": "",
+      "balance_minor": null,
+      "currency": "",
+      "observed_at": null,
+      "models": [],
+      "available_actions": [
+        "refresh"
+      ],
+      "action_links": {}
+    },
+    "actions": [
+      "refresh"
+    ],
+    "links": {}
+  }
+]

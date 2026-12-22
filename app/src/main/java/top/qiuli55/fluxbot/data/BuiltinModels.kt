@@ -132,10 +132,13 @@ class BuiltinModelRepository(
 fun fluxOwnerId(auth: CloudAuthManager): String =
     auth.cachedUser()?.id?.trim()?.takeIf { it.isNotEmpty() }?.let { "cloud-$it" }.orEmpty()
 
-/**
- * Strict parser for the proposed GET /api/me/builtin-models/status response.
- * Unknown or malformed capabilities fail closed until the service contract is frozen.
- */
+private fun builtinAction(name: String): String? = when (name) {
+    "recharge", "top_up" -> "top_up"
+    "refresh", "usage_records" -> name
+    else -> null
+}
+
+/** Refresh always re-queries the signed-in account. Only declared links may open a browser. */
 fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
     root.requireOnly(
         "state", "reason", "balance_minor", "currency", "observed_at",
@@ -146,13 +149,16 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
         ?: throw ApiException("账号服务器返回了未知的内置模型状态")
     val reason = root.optionalString("reason")
     val observedAt = root.optionalString("observed_at").ifBlank { null }
+    if (observedAt != null && runCatching { java.time.OffsetDateTime.parse(observedAt) }.isFailure) {
+        throw ApiException("账号服务器返回了无效的状态时间")
+    }
     val balanceMinor = if (root.has("balance_minor") && !root.isNull("balance_minor")) {
         val value = when (val raw = root.opt("balance_minor")) {
             is Int -> raw.toLong()
             is Long -> raw
             else -> null
         }
-        value?.takeIf { it >= 0L } ?: throw ApiException("账号服务器返回了无效的内置模型余额")
+        value?.takeIf { it in 0L..9007199254740991L } ?: throw ApiException("账号服务器返回了无效的内置模型余额")
     } else {
         null
     }
@@ -171,18 +177,21 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
         throw ApiException("账号服务器返回了重复的内置模型")
     }
 
-    val actionArray = root.optJSONArray("available_actions") ?: JSONArray()
-    val actions = (0 until actionArray.length()).map { index ->
-        actionArray.optString(index).trim().takeIf { it.isNotEmpty() }
-            ?: throw ApiException("账号服务器返回了无效的内置模型操作")
+    val actionArray = root.optJSONArray("available_actions")
+        ?: throw ApiException("账号服务器未返回内置模型操作")
+    val actions = (0 until actionArray.length()).mapNotNull { index ->
+        builtinAction(actionArray.optString(index).trim())
     }.distinct()
-    val linksObject = root.optJSONObject("action_links") ?: JSONObject()
+    val rawLinks = if (root.has("action_links")) {
+        root.optJSONObject("action_links") ?: throw ApiException("操作链接格式错误")
+    } else JSONObject()
     val links = mutableMapOf<String, String>()
-    linksObject.keys().forEach { action ->
-        val url = linksObject.optString(action).trim()
-        if (action !in actions || !isSafeBuiltinActionUrl(url)) {
-            throw ApiException("账号服务器返回了无效的内置模型操作链接")
-        }
+    for (action in actions) {
+        if (action == "refresh") continue
+        val key = if (action == "top_up" && !rawLinks.has(action)) "recharge" else action
+        if (!rawLinks.has(key)) continue
+        val url = rawLinks.optString(key).trim()
+        if (!isSafeBuiltinActionUrl(url)) throw ApiException("账号服务器返回了无效的内置模型操作链接")
         links[action] = url
     }
     return BuiltinModelStatus(
@@ -199,8 +208,10 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
 
 fun isSafeBuiltinActionUrl(raw: String): Boolean = runCatching {
     val uri = URI(raw.trim())
-    uri.scheme?.lowercase() in setOf("http", "https") &&
-        !uri.host.isNullOrBlank() && uri.userInfo == null
+    val local = uri.host?.lowercase() in setOf("localhost", "127.0.0.1", "[::1]")
+    val scheme = uri.scheme?.lowercase()
+    (scheme == "https" || (local && scheme == "http")) &&
+        !uri.host.isNullOrBlank() && uri.userInfo == null && (uri.port == -1 || uri.port in 1..65535)
 }.getOrDefault(false)
 
 fun formatBuiltinBalance(status: BuiltinModelStatus): String {

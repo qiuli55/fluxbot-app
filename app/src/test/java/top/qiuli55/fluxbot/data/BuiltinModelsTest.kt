@@ -79,7 +79,7 @@ class BuiltinModelsTest {
         assertEquals(1234L, status.balanceMinor)
         assertEquals("12.34 CNY", formatBuiltinBalance(status))
         assertEquals("flux-chat", status.models.single().id)
-        assertEquals("https://account.example.test/billing", status.actionLinks["recharge"])
+        assertEquals("https://account.example.test/billing", status.actionLinks["top_up"])
         assertFalse(status.toString().contains("sk-", ignoreCase = true))
     }
 
@@ -141,6 +141,8 @@ class BuiltinModelsTest {
         assertFalse(isSafeBuiltinActionUrl("javascript:alert(1)"))
         assertFalse(isSafeBuiltinActionUrl("https://user:pass@account.example.test/billing"))
         assertFalse(isSafeBuiltinActionUrl("/billing"))
+        assertFalse(isSafeBuiltinActionUrl("http://account.example.test/billing"))
+        assertFalse(isSafeBuiltinActionUrl("https://account.example.test:99999/billing"))
         val invalid = response().put(
             "action_links",
             JSONObject().put("recharge", "https://user@account.example.test/billing"),
@@ -232,4 +234,36 @@ class BuiltinModelsTest {
             assertNull(status.observedAt)
             assertNotNull(builtinSendBlock(bot(), "cloud-42", view(status)))
         }
-    }}
+    }
+
+    @Test
+    fun accountCloudFixturesThroughCloudClient() = runBlocking {
+        val cases = JSONArray(requireNotNull(BuiltinModelsTest::class.java.getResourceAsStream("/builtin-status.json"))
+            .bufferedReader().use { it.readText() })
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            val wire = case.getJSONObject("wire")
+            val transport = FakeTransport { request ->
+                assertEquals("Bearer TEST", request.headers["Authorization"])
+                assertEquals("GET", request.method)
+                assertEquals("https://account.example.test/api/me/builtin-models/status", request.url)
+                HttpResponse(200, wire.toString())
+            }
+            val result = CloudClient(transport) { "https://account.example.test" }.builtinModelsStatus("TEST")
+            assertEquals(wire.getString("state"), result.state.wireValue)
+            val actions = case.getJSONArray("actions")
+            assertEquals((0 until actions.length()).map { actions.getString(it) }, result.availableActions)
+            val links = case.getJSONObject("links")
+            assertEquals(links.keys().asSequence().associateWith { links.getString(it) }, result.actionLinks)
+            assertEquals(wire.isNull("balance_minor"), result.balanceMinor == null)
+            assertEquals(wire.isNull("observed_at"), result.observedAt == null)
+            assertEquals(wire.getJSONArray("models").length(), result.models.size)
+        }
+    }
+
+    @Test
+    fun rejectsInvalidObservationAndUnsafeInteger() {
+        assertTrue(runCatching { parseBuiltinModelStatus(response().put("observed_at", "2026-12-23")) }.isFailure)
+        assertTrue(runCatching { parseBuiltinModelStatus(response(balance = Long.MAX_VALUE)) }.isFailure)
+    }
+}

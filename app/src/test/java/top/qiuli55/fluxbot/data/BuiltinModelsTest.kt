@@ -94,9 +94,9 @@ class BuiltinModelsTest {
     }
 
     @Test
-    fun readyWithPositiveBalancePermitsOnlyCatalogModel() {
+    fun readyWithPositiveBalanceStillRequiresBotPermitProtocol() {
         val status = parseBuiltinModelStatus(response())
-        assertNull(builtinSendBlock(bot(), "cloud-42", view(status)))
+        assertTrue(builtinSendBlock(bot(), "cloud-42", view(status))!!.contains("授权服务尚未完成联调"))
         assertNotNull(builtinSendBlock(bot().copy(model = "other"), "cloud-42", view(status)))
         assertNotNull(
             builtinSendBlock(
@@ -120,9 +120,14 @@ class BuiltinModelsTest {
 
     @Test
     fun malformedBalanceUnknownStateAndSecretFieldsAreRejected() {
-        assertTrue(runCatching { parseBuiltinModelStatus(response(balance = null)) }.isFailure)
+        assertNull(parseBuiltinModelStatus(response(balance = null)).balanceMinor)
+        assertEquals("余额未提供", formatBuiltinBalance(parseBuiltinModelStatus(response(balance = null))))
         assertTrue(runCatching { parseBuiltinModelStatus(response(balance = -1)) }.isFailure)
         assertTrue(runCatching { parseBuiltinModelStatus(response(balance = "0")) }.isFailure)
+        assertTrue(runCatching { parseBuiltinModelStatus(response(balance = 1.5)) }.isFailure)
+        assertTrue(runCatching {
+            parseBuiltinModelStatus(response().put("currency", ""))
+        }.isFailure)
         assertTrue(runCatching { parseBuiltinModelStatus(response(state = "unknown", balance = null)) }.isFailure)
         assertTrue(runCatching {
             parseBuiltinModelStatus(response().put("managed_key", "sk-secret"))
@@ -156,6 +161,17 @@ class BuiltinModelsTest {
         cache.clear()
         cache.succeed("cloud-42", third, parseBuiltinModelStatus(response()))
         assertNull(cache.view("cloud-42").status)
+    }
+
+    @Test
+    fun failedRefreshDoesNotKeepAnOldBalance() {
+        val cache = BuiltinStatusCache()
+        val generation = cache.begin("cloud-42")
+        cache.succeed("cloud-42", generation, parseBuiltinModelStatus(response()))
+        val refresh = cache.begin("cloud-42")
+        cache.fail("cloud-42", refresh, "offline")
+        assertNull(cache.view("cloud-42").status)
+        assertEquals("offline", cache.view("cloud-42").error)
     }
 
     @Test

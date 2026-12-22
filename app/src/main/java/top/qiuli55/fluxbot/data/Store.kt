@@ -375,6 +375,8 @@ class Store(context: Context) {
         chatDrafts.save(state.currentId, botId, text)
     }
 
+    fun clearChatDraft(botId: String) = chatDrafts.clear(state.currentId, botId)
+
     fun builtinSendBlock(bot: Bot): String? =
         builtinSendBlock(bot, cloudAccountId().takeIf { state.currentId == it }.orEmpty(), builtinStatus)
 

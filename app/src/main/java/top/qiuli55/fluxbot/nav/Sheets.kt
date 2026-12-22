@@ -859,6 +859,10 @@ private fun ModelSheet(botId: String) {
     }
 
     fun apply(model: String, keyId: String, label: String, source: String = MODEL_SOURCE_DEFAULT) {
+        if (source == MODEL_SOURCE_BUILTIN) {
+            ui.showToast("Flux Bot 的内置模型授权服务尚未完成联调，请暂时使用个人密钥库或默认模型")
+            return
+        }
         val oldModel = bot.model
         val oldKey = bot.modelKeyId
         val oldSource = bot.modelSource

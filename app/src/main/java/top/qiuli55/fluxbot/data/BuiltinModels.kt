@@ -62,11 +62,10 @@ class BuiltinStatusCache {
     }
 
     fun fail(ownerId: String, generation: Long, message: String) {
-        val previous = view(ownerId).status
         update(
             ownerId,
             generation,
-            BuiltinStatusView(ownerId, status = previous, error = message.ifBlank { "内置模型状态查询失败" }),
+            BuiltinStatusView(ownerId, error = message.ifBlank { "内置模型状态查询失败" }),
         )
     }
 
@@ -154,7 +153,7 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
         null
     }
     val currency = root.optionalString("currency").uppercase()
-    if (state == BuiltinProvisionState.READY && (balanceMinor == null || currency.isBlank())) {
+    if (balanceMinor != null && !currency.matches(Regex("[A-Z]{3}"))) {
         throw ApiException("账号服务器返回的内置模型余额不完整")
     }
 
@@ -245,10 +244,11 @@ fun builtinSendBlock(bot: Bot, ownerId: String, view: BuiltinStatusView): String
         }
     }
     if (view.error.isNotBlank()) return "内置模型状态需要刷新：${view.error}"
-    if (status.balanceMinor == null || status.balanceMinor <= 0L) return "内置模型额度不足，请先在账户页充值"
+    if (status.balanceMinor == null) return "内置模型余额暂不可用，请重新查询"
+    if (status.balanceMinor <= 0L) return "内置模型额度不足，请先在账户页充值"
     if (status.models.isEmpty()) return "当前账号暂无可用内置模型"
     if (status.models.none { it.id == bot.model }) return "所选内置模型当前不可用，请重新选择"
-    return null
+    return "Flux Bot 的内置模型授权服务尚未完成联调，请暂时使用个人密钥库或默认模型"
 }
 
 class ChatDraftStore(private val secure: SecretStore) {

@@ -86,11 +86,11 @@ class BuiltinModelsTest {
     @Test
     fun pendingRetryingBlockedDisabledAndZeroBalanceBlockSending() {
         listOf("pending", "retrying", "blocked", "disabled").forEach { state ->
-            val status = parseBuiltinModelStatus(response(state = state, balance = null))
+            val status = parseBuiltinModelStatus(response(state = state, balance = null).put("observed_at", JSONObject.NULL))
             assertNotNull(state, builtinSendBlock(bot(), "cloud-42", view(status)))
         }
         val zero = parseBuiltinModelStatus(response(balance = 0))
-        assertEquals("内置模型额度不足，请先充值", builtinSendBlock(bot(), "cloud-42", view(zero)))
+        assertEquals("内置模型额度不足，请先在账户页充值", builtinSendBlock(bot(), "cloud-42", view(zero)))
     }
 
     @Test
@@ -227,7 +227,7 @@ class BuiltinModelsTest {
     @Test
     fun everyBackendStateParsesAndObservedAtMayBeNull() {
         listOf("pending", "retrying", "ready", "zero_balance", "rate_limited", "unavailable", "failed", "blocked", "disabled").forEach { state ->
-            val status = parseBuiltinModelStatus(response(state = state, balance = null))
+            val status = parseBuiltinModelStatus(response(state = state, balance = null).put("observed_at", JSONObject.NULL))
             assertEquals(state, status.state.wireValue)
             assertNull(status.observedAt)
             assertNotNull(builtinSendBlock(bot(), "cloud-42", view(status)))

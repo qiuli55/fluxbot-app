@@ -166,12 +166,12 @@ class BuiltinModelsTest {
     }
 
     @Test
-    fun legacyUsageRecordsGainRefreshAliasWithoutReplacingUsageCapability() {
+    fun legacyUsageRecordsUsesRefreshWithoutOpeningAConsumptionPage() {
         val status = parseBuiltinModelStatus(response().apply {
             put("available_actions", JSONArray(listOf("top_up", "usage_records")))
             put("action_links", JSONObject().put("usage_records", "https://account.example.test/refresh"))
         })
-        assertEquals(listOf("top_up", "usage_records"), status.availableActions)
+        assertEquals(listOf("top_up", "refresh"), status.availableActions)
         assertEquals("https://account.example.test/refresh", status.actionLinks["refresh"])
     }
 

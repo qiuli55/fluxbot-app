@@ -925,7 +925,7 @@ fun ChatScreen(botId: String) {
         store.builtinSendBlock(bot)?.let { reason ->
             ui.showToast(reason)
             if (bot.modelSource == MODEL_SOURCE_BUILTIN && !store.cloud.isLoggedIn) {
-                ui.reset(Route.Login)
+                ui.push(Route.Login)
             }
             return
         }

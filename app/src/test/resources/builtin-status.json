@@ -65,11 +65,11 @@
     },
     "actions": [
       "top_up",
-      "usage_records"
+      "refresh"
     ],
     "links": {
       "top_up": "https://account.example.test/top",
-      "usage_records": "https://account.example.test/log"
+      "refresh": "https://account.example.test/log"
     }
   },
   {
@@ -96,12 +96,12 @@
       }
     },
     "actions": [
-      "usage_records",
-      "top_up",
-      "refresh"
+      "refresh",
+      "top_up"
     ],
     "links": {
-      "top_up": "https://account.example.test/canonical"
+      "top_up": "https://account.example.test/canonical",
+      "refresh": "https://account.example.test/status"
     }
   },
   {

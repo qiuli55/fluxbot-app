@@ -1,5 +1,7 @@
 package top.qiuli55.fluxbot.data
 
+import android.net.Uri
+
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -11,7 +13,9 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.util.UUID
 import javax.net.ssl.SSLException
 
 /** 后端返回的一条 Bot（已换算成 App 的形体 / 配色 key）。 */
@@ -23,16 +27,37 @@ data class RemoteBot(
     val description: String,
     val taskId: String,
     val chatTaskId: String = "",
+    val computer: String = "",
 )
 
 /** 后端异步会话里的一轮对话。 */
 data class RemoteTurn(
     val id: String,
-    val status: String,
-    val error: String,
-    val errorCode: String,
-    val replyText: String,
-    val userText: String,
+    val status: String = "",
+    val error: String = "",
+    val errorCode: String = "",
+    val replyText: String = "",
+    val userText: String = "",
+    val clientTurnId: String = "",
+    val userMessage: RemoteMessage? = null,
+    val replyMessage: RemoteMessage? = null,
+)
+
+data class ConversationSnapshot(
+    val messages: List<RemoteMessage>,
+    val chatTaskId: String = "",
+    val snapshotSeq: Long? = null,
+    val activeTurns: List<RemoteTurn> = emptyList(),
+    val works: List<RemoteWork> = emptyList(),
+)
+
+data class ConversationEventPage(
+    val events: List<TaskStreamEvent>,
+    val nextSeq: Long,
+    val hasMore: Boolean,
+    val latestSeq: Long,
+    val minAvailableSeq: Long? = null,
+    val resetRequired: Boolean = false,
 )
 
 /**
@@ -53,6 +78,7 @@ data class RemoteMessage(
     val payload: Map<String, String> = emptyMap(),
     /** 服务端消息 id；历史与事件流共用，用它去重 / 续传。 */
     val id: String = "",
+    val clientTurnId: String = "",
 ) {
     fun displayText(): String = content.ifBlank { fallbackText }
 }
@@ -84,6 +110,7 @@ internal fun parseRemoteMessage(o: JSONObject): RemoteMessage? {
         createdAt = o.optStringOrEmpty("created_at"),
         payload = flattenPayload(payload),
         id = o.optStringOrEmpty("id"),
+        clientTurnId = o.optStringOrEmpty("client_turn_id"),
     )
 }
 
@@ -186,6 +213,20 @@ data class RemoteConnector(
     val mode: String = "",
     /** calendar 专有：脱敏后的主机名（不含完整 URL）。 */
     val host: String = "",
+    val status: String = "",
+    val lastVerifiedAt: String = "",
+)
+
+data class ConnectorCatalogEntry(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val available: Boolean = true,
+)
+
+data class ConnectorDirectory(
+    val catalog: List<ConnectorCatalogEntry>,
+    val connectors: List<RemoteConnector>,
 )
 
 /** 设备码登录的起始信息：用户在浏览器里输入 userCode 并授权。 */
@@ -227,6 +268,7 @@ class Api internal constructor(
     private val logger: (String) -> Unit = {},
     /** 长连接（SSE）用的流式传输；普通请求仍走 [HttpTransport]。 */
     private val streamTransport: StreamingHttpTransport = UrlConnectionStreamingHttpTransport(),
+    private val requestTransport: HttpTransport = UrlConnectionHttpTransport(),
 ) {
 
     /** 生产入口：普通设置走 SharedPreferences，令牌走 Keystore 加密的 SecureStore。 */
@@ -242,7 +284,7 @@ class Api internal constructor(
     )
 
     /** 默认请求栈：系统 HttpURLConnection（Android 上支持 PATCH）。 */
-    private val systemTransport: HttpTransport = UrlConnectionHttpTransport()
+    private val systemTransport: HttpTransport = requestTransport
 
     /** PATCH 专用：系统实现拒绝时（桌面 JVM）才回退到原始 socket。 */
     private val patchTransport: HttpTransport = PatchFallbackHttpTransport(
@@ -356,14 +398,56 @@ class Api internal constructor(
     }
 
     suspend fun createBot(name: String, shape: String, palette: String): RemoteBot =
+        createBot(name, shape, palette, UUID.randomUUID().toString())
+
+    suspend fun createBot(
+        name: String,
+        shape: String,
+        palette: String,
+        clientRequestId: String,
+    ): RemoteBot =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("name", name)
                 .put("description", "由 Flux Bot App 创建")
                 .put("avatar_shape", AvatarMap.toServerShape(shape))
                 .put("avatar_color", AvatarMap.toServerPalette(palette))
+                .put("client_request_id", clientRequestId)
             parseBot(request("POST", "/api/v1/bots", body).getJSONObject("data"))
         }
+
+    suspend fun nodeFeatures(): NodeFeatures = withContext(Dispatchers.IO) {
+        val features = request("GET", "/api/v1/bot-node/features", null)
+            .optJSONObject("data")?.optJSONObject("features") ?: JSONObject()
+        NodeFeatures(features.keys().asSequence().associateWith { features.optBoolean(it) })
+    }
+
+    suspend fun connectorDirectory(): ConnectorDirectory = withContext(Dispatchers.IO) {
+        val catalog = try {
+            request("GET", "/api/v1/connectors/catalog", null).dataArray().let { data ->
+                (0 until data.length()).mapNotNull { index ->
+                    val item = data.optJSONObject(index) ?: return@mapNotNull null
+                    val id = item.optStringOrEmpty("id")
+                    if (id.isBlank()) null else ConnectorCatalogEntry(
+                        id = id,
+                        name = item.optStringOrEmpty("name").ifBlank { id },
+                        description = item.optStringOrEmpty("description"),
+                        available = item.optBoolean("available", true),
+                    )
+                }
+            }
+        } catch (e: ApiException) {
+            if (e.status !in listOf(404, 405, 501)) throw e
+            emptyList()
+        }
+        val connectors = listConnectors()
+        ConnectorDirectory(
+            catalog = catalog.ifEmpty {
+                connectors.map { ConnectorCatalogEntry(it.id, it.name, it.description) }
+            },
+            connectors = connectors,
+        )
+    }
 
     suspend fun deleteBot(id: String) = withContext(Dispatchers.IO) {
         request("DELETE", "/api/v1/bots/$id", null)
@@ -572,11 +656,17 @@ class Api internal constructor(
     // ---------- Bot 异步会话 ----------
 
     /** 发起一轮对话；client_turn_id 重复时后端直接返回同一轮（幂等）。 */
-    suspend fun startTurn(botId: String, content: String, clientTurnId: String): RemoteTurn =
+    suspend fun startTurn(
+        botId: String,
+        content: String,
+        clientTurnId: String,
+        attachmentIds: List<String> = emptyList(),
+    ): RemoteTurn =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("content", content)
                 .put("client_turn_id", clientTurnId)
+                .put("attachment_ids", JSONArray(attachmentIds))
             val data = request("POST", "/api/v1/bots/$botId/turns", body).getJSONObject("data")
             parseTurn(data.getJSONObject("turn"))
         }
@@ -652,6 +742,23 @@ class Api internal constructor(
         throw ApiException("等待回复超时")
     }
 
+    /** 附件先上传，发送轮次时只提交返回的不透明 upload_id。 */
+    suspend fun upload(name: String, mime: String, bytes: ByteArray): String =
+        withContext(Dispatchers.IO) {
+            fun encode(value: String): String =
+                URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+            val data = request(
+                method = "POST",
+                path = "/api/v1/uploads?name=${encode(name)}&mime=${encode(mime)}",
+                body = null,
+                rawBody = bytes,
+                contentType = "application/octet-stream",
+            ).optJSONObject("data") ?: throw ApiException("附件上传响应缺少 upload_id")
+            data.optStringOrEmpty("upload_id").ifBlank {
+                throw ApiException("附件上传响应缺少 upload_id")
+            }
+        }
+
     /**
      * 拉取 Bot 会话历史。
      *
@@ -660,6 +767,9 @@ class Api internal constructor(
      * 这里统一解析成组件树交给渲染器；没有组件树的消息退回 content。
      */
     suspend fun conversation(botId: String, limit: Int = 50): List<RemoteMessage> =
+        conversationSnapshot(botId, limit).messages
+
+    suspend fun conversationSnapshot(botId: String, limit: Int = 50): ConversationSnapshot =
         withContext(Dispatchers.IO) {
             val data = request("GET", "/api/v1/bots/$botId/conversation?limit=$limit", null)
                 .optJSONObject("data") ?: JSONObject()
@@ -669,8 +779,83 @@ class Api internal constructor(
                 parseRemoteMessage(o)
             }
             // 历史里同一子任务会有开始 / 完成等多条状态消息：进入会话时先归并成一张卡。
-            mergeSubtaskMessages(parsed)
+            val works = data.optJSONArray("works")?.let { array ->
+                (0 until array.length()).mapNotNull { parseRemoteWork(array.optJSONObject(it)) }
+            }.orEmpty()
+            val turns = data.optJSONArray("active_turns")?.let { array ->
+                (0 until array.length()).mapNotNull { index ->
+                    array.optJSONObject(index)?.let(::parseTurn)
+                }
+            }.orEmpty()
+            ConversationSnapshot(
+                messages = mergeSubtaskMessages(parsed),
+                chatTaskId = data.optStringOrEmpty("chat_task_id"),
+                snapshotSeq = if (data.has("snapshot_seq")) data.optLong("snapshot_seq") else null,
+                activeTurns = turns,
+                works = works,
+            )
         }
+
+    suspend fun conversationEvents(botId: String, afterSeq: Long, limit: Int = 100): ConversationEventPage =
+        withContext(Dispatchers.IO) {
+            val data = request(
+                "GET",
+                "/api/v1/bots/$botId/conversation/events?after_seq=$afterSeq&limit=$limit",
+                null,
+            ).optJSONObject("data") ?: JSONObject()
+            val rawEvents = data.optJSONArray("events") ?: JSONArray()
+            val events = (0 until rawEvents.length()).mapNotNull { index ->
+                rawEvents.optJSONObject(index)?.let { parseTaskStreamEvent(it.toString()) }
+            }
+            ConversationEventPage(
+                events = events,
+                nextSeq = data.optLong("next_seq", afterSeq),
+                hasMore = data.optBoolean("has_more"),
+                latestSeq = data.optLong("latest_seq", data.optLong("next_seq", afterSeq)),
+                minAvailableSeq = if (data.has("min_available_seq")) data.optLong("min_available_seq") else null,
+                resetRequired = data.optBoolean("reset_required"),
+            )
+        }
+
+    suspend fun work(workId: String): RemoteWork? = withContext(Dispatchers.IO) {
+        parseRemoteWork(
+            request("GET", "/api/v1/works/$workId", null)
+                .optJSONObject("data")?.optJSONObject("work"),
+        )
+    }
+
+    suspend fun claimFluxLink(invite: String, clientRequestId: String): RemoteWork? =
+        withContext(Dispatchers.IO) {
+            parseRemoteWork(
+                request("POST", "/api/v1/flux-links/claim", JSONObject()
+                    .put("invite", invite)
+                    .put("client_request_id", clientRequestId))
+                    .optJSONObject("data")?.optJSONObject("work"),
+            )
+        }
+
+    suspend fun unfollowFluxLink(linkRef: String): Unit = withContext(Dispatchers.IO) {
+        request("DELETE", "/api/v1/flux-links/${Uri.encode(linkRef)}", null)
+        Unit
+    }
+
+    suspend fun workAction(
+        workId: String,
+        action: String,
+        clientActionId: String,
+        expectedRevision: Long,
+        deliveryId: String = "",
+    ): RemoteWork? = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("client_action_id", clientActionId)
+            .put("expected_revision", expectedRevision)
+            .put("action", action)
+        if (deliveryId.isNotBlank()) body.put("delivery_id", deliveryId)
+        parseRemoteWork(
+            request("POST", "/api/v1/works/$workId/actions", body)
+                .optJSONObject("data")?.optJSONObject("work"),
+        )
+    }
 
     // ---------- 对话事件流（SSE） ----------
 
@@ -790,11 +975,15 @@ class Api internal constructor(
         taskId: String,
         decisionId: String,
         option: String,
+        expectedRevision: Long? = null,
+        clientActionId: String = "",
     ): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("decision_id", decisionId)
             .put("action", "choose")
             .put("option", option)
+        expectedRevision?.let { body.put("expected_revision", it) }
+        if (clientActionId.isNotBlank()) body.put("client_action_id", clientActionId)
         request("POST", "/api/v1/tasks/$taskId/decisions/choose", body)
         Unit
     }
@@ -951,6 +1140,9 @@ class Api internal constructor(
             ?.optStringOrEmpty("content").orEmpty(),
         userText = o.optJSONObject("user_message")
             ?.optStringOrEmpty("content").orEmpty(),
+        clientTurnId = o.optStringOrEmpty("client_turn_id"),
+        userMessage = o.optJSONObject("user_message")?.let(::parseRemoteMessage),
+        replyMessage = o.optJSONObject("reply_message")?.let(::parseRemoteMessage),
     )
 
     private fun turnFailureMessage(turn: RemoteTurn): String = when (turn.errorCode) {
@@ -991,6 +1183,8 @@ class Api internal constructor(
         path: String,
         body: JSONObject?,
         timeoutMs: Int = 60_000,
+        rawBody: ByteArray? = null,
+        contentType: String = "application/json; charset=utf-8",
     ): JSONObject {
         val cloudToken = if (useCloudAuth) cloud?.accessTokenForRequest() else null
         // 云账号登录态已经失效时不要把设备令牌发出去，直接让界面回登录页。
@@ -998,12 +1192,12 @@ class Api internal constructor(
             throw ApiException("登录已过期，请重新登录", 401, "cloud_expired")
         }
         return try {
-            requestOnce(method, path, body, timeoutMs, cloudToken ?: token)
+            requestOnce(method, path, body, timeoutMs, cloudToken ?: token, rawBody, contentType)
         } catch (e: ApiException) {
             if (e.status == 401 && cloudToken != null && cloud != null) {
                 val refreshed = cloud.refreshAfterUnauthorized(cloudToken)
                 if (refreshed != null) {
-                    requestOnce(method, path, body, timeoutMs, refreshed)
+                    requestOnce(method, path, body, timeoutMs, refreshed, rawBody, contentType)
                 } else {
                     throw e
                 }
@@ -1019,6 +1213,8 @@ class Api internal constructor(
         body: JSONObject?,
         timeoutMs: Int,
         bearer: String,
+        rawBody: ByteArray? = null,
+        contentType: String = "application/json; charset=utf-8",
     ): JSONObject {
         val headers = LinkedHashMap<String, String>()
         headers["Accept"] = "application/json"
@@ -1026,11 +1222,12 @@ class Api internal constructor(
         // 本地账号隔离：服务端用它区分连接器记录（将来接真实登录后改为令牌 subject）
         accountId?.takeIf { it.isNotBlank() }?.let { headers["X-Flux-Account"] = it }
         val payload = body?.toString()
-        if (payload != null) headers["Content-Type"] = "application/json; charset=utf-8"
+        if (payload != null || rawBody != null) headers["Content-Type"] = contentType
         val request = HttpRequest(
             method = method,
             url = baseUrl + path,
             body = payload,
+            bodyBytes = rawBody,
             headers = headers,
             timeoutMs = timeoutMs,
             connectTimeoutMs = 15_000,
@@ -1081,6 +1278,7 @@ class Api internal constructor(
         description = o.optStringOrEmpty("description"),
         taskId = o.optStringOrEmpty("last_task_id").takeUnless { it == "null" }.orEmpty(),
         chatTaskId = o.optStringOrEmpty("chat_task_id").takeUnless { it == "null" }.orEmpty(),
+        computer = o.optStringOrEmpty("computer"),
     )
 
     /** 后端列表接口通常把数组放在 data 里；也兼容 data 对象内再包一层。 */

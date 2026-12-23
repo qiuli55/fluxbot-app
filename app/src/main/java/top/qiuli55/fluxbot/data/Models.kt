@@ -85,6 +85,7 @@ data class Bot(
     /** 云端路由模型（空 = 跟随平台默认）；modelKeyId 指向密钥库条目。 */
     val model: String = "",
     val modelKeyId: String = "",
+    val modelSource: String = MODEL_SOURCE_DEFAULT,
 )
 
 data class Settings(
@@ -208,13 +209,14 @@ fun Bot.toJson() = JSONObject()
     .put("library", JSONArray().apply { library.forEach { put(it.toJson()) } })
     .put("model", model)
     .put("modelKeyId", modelKeyId)
+    .put("modelSource", modelSource)
 
 fun botFromJson(o: JSONObject) = Bot(
     id = o.getString("id"), name = o.getString("name"), seed = o.getString("seed"),
     shape = o.getString("shape"), palette = o.getString("palette"),
     preview = o.optString("preview"), time = o.optString("time"),
     unread = o.optString("unread").takeIf { it.isNotEmpty() }, working = o.optBoolean("working"), hero = o.optBoolean("hero"),
-    computer = o.optString("computer", "A 机 · Linux 服务器"),
+    computer = o.optString("computer"),
     messages = o.getJSONArray("messages").let { a -> (0 until a.length()).map { messageFromJson(a.getJSONObject(it)) } },
     memories = o.getJSONArray("memories").let { a -> (0 until a.length()).map { memoryFromJson(a.getJSONObject(it)) } },
     routines = o.getJSONArray("routines").let { a -> (0 until a.length()).map { routineFromJson(a.getJSONObject(it)) } },
@@ -232,6 +234,9 @@ fun botFromJson(o: JSONObject) = Bot(
         ?: emptyList(),
     model = o.optString("model"),
     modelKeyId = o.optString("modelKeyId"),
+    modelSource = o.optString("modelSource").let {
+        if (it == MODEL_SOURCE_KEY || it == MODEL_SOURCE_BUILTIN) it else MODEL_SOURCE_DEFAULT
+    },
 )
 
 fun Settings.toJson() = JSONObject()

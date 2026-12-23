@@ -270,7 +270,7 @@ fun SettingsScreen() {
                 ItemRow(
                     title = "我的设备",
                     sub = "账号云同步的设备列表",
-                    trailing = { RowValue("3 台在线"); Spacer(Modifier.width(6.dp)); RowChevron() },
+                    trailing = { RowChevron() },
                     onClick = { ui.sheet = Sheet.Devices },
                 )
             }
@@ -326,7 +326,7 @@ fun SettingsScreen() {
             }
 
             Text(
-                "Flux Bot ${BuildConfig.VERSION_NAME} · 可交互演示\n账号由 flux.qiuli55.top 账号云统一管理",
+                "Flux Bot ${BuildConfig.VERSION_NAME}\n账号由 flux.qiuli55.top 账号云统一管理",
                 fontSize = 11.sp,
                 color = Flux.text4,
                 lineHeight = 18.7.sp,
@@ -386,25 +386,9 @@ private fun UsageRow(account: Account, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text("用量", fontSize = 15.sp, fontWeight = FontWeight(460), color = Flux.text)
             Spacer(Modifier.height(3.dp))
-            Text("本月已用 ${account.used}% · ${account.plan}", fontSize = 12.sp, color = Flux.text3)
-            Spacer(Modifier.height(9.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Flux.line),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(account.used / 100f)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Flux.accent2),
-                )
-            }
+            Text("当前节点尚未提供用量记录", fontSize = 12.sp, color = Flux.text3)
         }
         Spacer(Modifier.width(12.dp))
-        Text("${account.used}%", fontSize = 14.sp, color = Flux.text2)
+        FIcon(FIcon.ChevronRight, size = 16.dp, color = Flux.text4)
     }
 }

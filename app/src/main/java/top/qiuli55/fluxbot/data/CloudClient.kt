@@ -80,6 +80,12 @@ class CloudClient(
         parseCloudMe(call("GET", "/api/auth/me", null, accessToken))
     }
 
+    /** Account-cloud status. The response contains status and capabilities, never a managed key. */
+    suspend fun builtinModelsStatus(accessToken: String): BuiltinModelStatus =
+        withContext(Dispatchers.IO) {
+            parseBuiltinModelStatus(call("GET", "/api/me/builtin-models/status", null, accessToken))
+        }
+
     /**
      * 服务端退出只识别 Cookie，没有可在请求体里吊销 refresh token 的入口。
      * 原生客户端清理本地令牌后尽力调用一次，失败不影响本地退出。

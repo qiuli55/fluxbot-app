@@ -155,6 +155,12 @@ class AppUi(val store: Store) {
         stack.add(route)
     }
 
+    /** Replace only the login page so a successful sign-in returns to the saved chat draft. */
+    fun replaceCurrent(route: Route) {
+        forward = true
+        if (stack.isEmpty()) stack.add(route) else stack[stack.lastIndex] = route
+    }
+
     fun showToast(text: String) {
         toast = text
     }
@@ -214,7 +220,8 @@ fun FluxApp(store: Store) {
         if (!loggedIn) {
             if (ui.current() !is Route.Login) ui.reset(Route.Login)
         } else if (ui.current() is Route.Login) {
-            ui.reset(Route.Home)
+            // AuthScreen replaces Login with Home after success; retain the saved chat route below it.
+            if (ui.stack.size == 1) ui.replaceCurrent(Route.Home)
         }
     }
 

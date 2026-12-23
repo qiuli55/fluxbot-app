@@ -155,7 +155,7 @@ fun AuthScreen() {
                 try {
                     store.loginCloud(identifier, password)
                     ui.showToast("已登录 · ${store.cloud.cachedUser()?.email.orEmpty()}")
-                    ui.reset(Route.Home)
+                    ui.replaceCurrent(Route.Home)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -184,7 +184,7 @@ fun AuthScreen() {
                 try {
                     store.registerCloud(email, password, username, displayName)
                     ui.showToast("注册成功，已登录")
-                    ui.reset(Route.Home)
+                    ui.replaceCurrent(Route.Home)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

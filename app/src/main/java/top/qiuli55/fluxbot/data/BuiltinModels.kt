@@ -135,7 +135,7 @@ fun fluxOwnerId(auth: CloudAuthManager): String =
 private fun builtinAction(name: String): String? = when (name) {
     "recharge", "top_up" -> "top_up"
     "refresh" -> "refresh"
-    "usage_records" -> "usage_records"
+    "usage_records" -> "refresh"
     else -> null
 }
 
@@ -198,9 +198,6 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
         val url = rawUrl.trim()
         if (!isSafeBuiltinActionUrl(url)) throw ApiException("账号服务器返回了无效的内置模型操作链接")
         links[action] = url
-    }
-    if ("usage_records" !in actions && "refresh" in actions) {
-        links["usage_records"]?.let { links["refresh"] = it }
     }
     return BuiltinModelStatus(
         state = state,

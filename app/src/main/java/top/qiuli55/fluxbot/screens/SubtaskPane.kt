@@ -102,7 +102,7 @@ fun SubtaskPane(bot: Bot) {
         onOpenChat = { ui.push(Route.Chat(bot.id)) },
         onAdd = {
             if (bot.remote) ui.sheet = Sheet.SubtaskAdd(bot.id)
-            else ui.showToast("本地演示 Bot 不支持后台子任务")
+            else ui.showToast("仅本机 Bot 不支持远端后台子任务")
         },
     )
 }
@@ -126,7 +126,7 @@ internal fun SubtaskPaneContent(
     when {
         loading -> V040Loading("正在读取子任务…")
         error.isNotBlank() -> V040Error(error, onRetry)
-        !remote -> V040Empty("这个 Bot 还只在本机演示。\n连接远端 Bot 后，可以让它把长活派成后台子任务。")
+        !remote -> V040Empty("这个 Bot 目前只保存在本机。\n连接远端 Bot 后，可以让它把长活派成后台子任务。")
         else -> {
             if (running.isEmpty() && finished.isEmpty()) {
                 V040Empty("还没有子任务。\n在对话里让 Bot 派一个，或点下面的「派一个子任务」。")

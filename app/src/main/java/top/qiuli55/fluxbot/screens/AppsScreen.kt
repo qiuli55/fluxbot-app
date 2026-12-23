@@ -1,23 +1,18 @@
 package top.qiuli55.fluxbot.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,18 +24,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
-import top.qiuli55.fluxbot.data.DemoData
+import top.qiuli55.fluxbot.data.ApiException
+import top.qiuli55.fluxbot.data.ConnectorCatalogEntry
 import top.qiuli55.fluxbot.data.RemoteConnector
-import top.qiuli55.fluxbot.data.Store
-import top.qiuli55.fluxbot.nav.AppUi
 import top.qiuli55.fluxbot.nav.LocalStore
 import top.qiuli55.fluxbot.nav.LocalUi
 import top.qiuli55.fluxbot.nav.Route
@@ -49,317 +39,126 @@ import top.qiuli55.fluxbot.ui.FIcon
 import top.qiuli55.fluxbot.ui.Flux
 import top.qiuli55.fluxbot.ui.PageHead
 
+/** 可配置目录与已授权状态分别读取，读取失败绝不沿用本机 connected 标志。 */
 @Composable
 fun AppsScreen() {
     val store = LocalStore.current
     val ui = LocalUi.current
-    val connected = store.current().connected
-    val signedIn = store.api.authToken.isNotBlank()
+    val signedIn = store.api.authToken.isNotBlank() || store.api.useCloudAuth
+    var catalog by remember { mutableStateOf<List<ConnectorCatalogEntry>>(emptyList()) }
     var connectors by remember { mutableStateOf<List<RemoteConnector>>(emptyList()) }
-    var cat by remember { mutableStateOf("全部") }
-    var query by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var retry by remember { mutableStateOf(0) }
 
-    // 登录后以后端连接器为准（目前只有 GitHub）；关闭弹层后重新拉一次状态。
-    LaunchedEffect(signedIn, ui.sheet) {
+    LaunchedEffect(signedIn, ui.sheet, retry) {
         if (!signedIn) {
-            connectors = emptyList()
+            loaded = false
+            error = "请先登录 Flux 账号，再管理真实应用连接。"
             return@LaunchedEffect
         }
+        error = ""
         try {
-            connectors = store.api.listConnectors()
+            val directory = store.api.connectorDirectory()
+            catalog = directory.catalog
+            connectors = directory.connectors
+            loaded = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 读取失败时保留本地占位状态，不打断应用列表。
+            loaded = false
+            error = if (e is ApiException && e.status == 401) {
+                "登录已过期，请重新登录后再核对连接状态。"
+            } else {
+                "暂时无法核实连接状态。已有连接不会在本地伪造为可用。"
+            }
         }
     }
-
-    val github = connectors.firstOrNull { it.id == "github" }
-    val email = connectors.firstOrNull { it.id == "email" }
-    val calendar = connectors.firstOrNull { it.id == "calendar" }
-
-    fun appConnected(id: String): Boolean =
-        if (id == "github" && signedIn) github?.connected == true
-        else connected.contains(id)
-
-    fun appAccount(id: String): String =
-        if (id == "github" && signedIn && github?.connected == true) github?.account.orEmpty()
-        else ""
-
-    val all = DemoData.apps
-    val q = query.trim().lowercase()
-    val byCat = if (cat == "全部") all else all.filter { it.cat == cat }
-    val visible = if (q.isEmpty()) byCat else byCat.filter { it.name.lowercase().contains(q) }
-    val featured = if (cat == "全部") visible.filter { it.featured } else emptyList()
-    val rest = if (cat == "全部") visible.filterNot { it.featured } else visible
-    val connectedCount = all.count { appConnected(it.id) } +
-        listOf(email?.connected == true, calendar?.connected == true).count { it }
 
     Box(Modifier.fillMaxSize().background(Flux.bg)) {
         Column(Modifier.fillMaxSize()) {
             PageHead("连接应用", onBack = { ui.back() }) {
-                ConnectedPill(connectedCount)
-            }
-
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DemoData.appCategories.forEach { name ->
-                    val on = name == cat
-                    Box(
-                        Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (on) Color(0xFFF1F4F2) else Color(0xFF0C0F12))
-                            .border(1.dp, if (on) Color(0xFFF1F4F2) else Flux.line, RoundedCornerShape(16.dp))
-                            .clickable { cat = name }
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            name,
-                            fontSize = 12.5.sp,
-                            color = if (on) Color(0xFF0B0E11) else Flux.text3,
-                        )
-                    }
+                if (loaded) {
+                    Text("已连接 ${connectors.count { it.connected }}", color = Flux.text2, fontSize = 12.sp)
                 }
             }
-
             Column(
-                Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
             ) {
-                SectionTitle("自建服务 · 不经第三方授权")
-                SelfHostedRow(
-                    glyph = "邮",
-                    title = "邮箱",
-                    sub = if (email?.connected == true) {
-                        "IMAP / SMTP · ${email.account.ifBlank { "已连接" }}"
-                    } else "IMAP 收信 / SMTP 发信",
-                    connected = email?.connected == true,
-                ) { ui.push(Route.EmailConnector) }
-                SelfHostedRow(
-                    glyph = "日",
-                    title = "日历",
-                    sub = if (calendar?.connected == true) {
-                        "${if (calendar.mode == "ics") "ICS 订阅" else "CalDAV"} · ${calendar.host.ifBlank { "已连接" }}"
-                    } else "CalDAV / ICS 订阅",
-                    connected = calendar?.connected == true,
-                ) { ui.push(Route.CalendarConnector) }
-
-                if (featured.isNotEmpty()) {
-                    SectionTitle("推荐 · 常用")
-                    featured.forEach { app ->
-                        AppRow(app, appConnected(app.id), appAccount(app.id)) {
-                            toggleApp(store, ui, app, signedIn)
-                        }
+                Text(
+                    "这里显示服务端支持的应用，以及当前账号实际授权的状态。",
+                    color = Flux.text3, fontSize = 13.sp, lineHeight = 20.sp,
+                )
+                if (error.isNotEmpty()) {
+                    Text(error, color = Flux.danger, fontSize = 13.sp, lineHeight = 20.sp,
+                        modifier = Modifier.padding(top = 24.dp))
+                    if (signedIn) {
+                        Text("重新核实", color = Flux.accent, fontSize = 14.sp,
+                            modifier = Modifier.clickable { retry += 1 }.padding(vertical = 14.dp))
                     }
                 }
-                SectionTitle(if (cat == "全部") "其他应用" else "$cat · ${rest.size} 个")
-                if (rest.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 40.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            if (q.isNotEmpty()) "没有找到匹配的应用。" else "这个分类下暂时没有应用。",
-                            fontSize = 13.sp,
-                            color = Flux.text3,
+                if (loaded && catalog.isEmpty()) {
+                    Text("当前节点还没有可配置的应用连接。", color = Flux.text2,
+                        fontSize = 14.sp, modifier = Modifier.padding(vertical = 32.dp))
+                }
+                if (loaded) {
+                    catalog.forEach { entry ->
+                        ConnectorRow(
+                            entry = entry,
+                            connector = connectors.firstOrNull { it.id == entry.id },
+                            onClick = {
+                                when (entry.id) {
+                                    "github" -> ui.sheet = Sheet.Connector("github")
+                                    "email" -> ui.push(Route.EmailConnector)
+                                    "calendar" -> ui.push(Route.CalendarConnector)
+                                    else -> ui.showToast("请在服务端完成该应用的配置")
+                                }
+                            },
                         )
                     }
-                } else {
-                    rest.forEach { app ->
-                        AppRow(app, appConnected(app.id), appAccount(app.id)) {
-                            toggleApp(store, ui, app, signedIn)
-                        }
-                    }
                 }
-                Text(
-                    "连接后，Bot 可以在任务里读取和写入这些应用。权限随时可以收回。",
-                    fontSize = 11.5.sp,
-                    color = Flux.text4,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 8.dp),
-                )
-            }
-        }
-
-        Row(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
-                .height(46.dp)
-                .clip(RoundedCornerShape(23.dp))
-                .background(Color(0xFF0D1013))
-                .border(1.dp, Flux.line, RoundedCornerShape(23.dp))
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FIcon(FIcon.Search, size = 17.dp, color = Flux.text3)
-            Spacer(Modifier.width(9.dp))
-            Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text("搜索应用", fontSize = 14.sp, color = Flux.text4)
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 14.sp, color = Flux.text),
-                    cursorBrush = SolidColor(Flux.accent),
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
 }
 
-private fun toggleApp(store: Store, ui: AppUi, app: DemoData.AppInfo, signedIn: Boolean) {
-    if (app.id == "github" && signedIn) {
-        ui.haptic(8)
-        ui.sheet = Sheet.Connector("github")
-        return
-    }
-    val on = store.current().connected.contains(app.id)
-    store.toggleApp(app.id)
-    ui.haptic(8)
-    ui.showToast(if (on) "已断开 ${app.name}" else "已连接 ${app.name}")
-}
-
 @Composable
-private fun ConnectedPill(count: Int) {
-    Box(
-        Modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
-            .background(Color(0xFF0C0F12))
-            .border(1.dp, Flux.line, RoundedCornerShape(17.dp))
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("已连接 $count", fontSize = 12.sp, color = Flux.text2)
-    }
-}
-
-@Composable
-private fun SelfHostedRow(
-    glyph: String,
-    title: String,
-    sub: String,
-    connected: Boolean,
+private fun ConnectorRow(
+    entry: ConnectorCatalogEntry,
+    connector: RemoteConnector?,
     onClick: () -> Unit,
 ) {
+    val status = when {
+        connector?.status == "expired" -> "授权已过期"
+        connector?.connected == true -> "已连接"
+        connector?.status == "validating" -> "验证中"
+        else -> "未连接"
+    }
     Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF171C20)),
+            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Flux.panel3),
             contentAlignment = Alignment.Center,
         ) {
-            Text(glyph, fontSize = 15.sp, fontWeight = FontWeight(620), color = Flux.accent)
+            Text(entry.name.take(1), color = Flux.accent, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight(460), color = Flux.text)
-            Spacer(Modifier.height(3.dp))
-            Text(
-                sub,
-                fontSize = 11.5.sp,
-                color = Flux.text3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(entry.name, color = Flux.text, fontSize = 15.sp)
+            Text(entry.description.ifBlank { "由服务端管理授权与权限" },
+                color = Flux.text3, fontSize = 12.sp, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 4.dp))
+            if (connector?.connected == true && connector.account.isNotBlank()) {
+                Text("@${connector.account}", color = Flux.text2, fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 3.dp))
+            }
         }
         Spacer(Modifier.width(10.dp))
-        Box(
-            Modifier
-                .height(30.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(if (connected) Flux.accentSoft else Flux.panel3)
-                .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                if (connected) "已连接" else "配置",
-                fontSize = 11.5.sp,
-                color = if (connected) Flux.accent else Flux.text2,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text,
-        fontSize = 13.sp,
-        color = Flux.text2,
-        modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 14.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-private fun AppRow(
-    app: DemoData.AppInfo,
-    connected: Boolean,
-    account: String,
-    onToggle: () -> Unit,
-) {
-    Column {
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(Color(app.bg)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    app.glyph,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight(660),
-                    color = Color(app.fg),
-                )
-            }
-            Spacer(Modifier.width(13.dp))
-            Column(Modifier.weight(1f)) {
-                Text(app.name, fontSize = 14.5.sp, fontWeight = FontWeight(460), color = Flux.text)
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    if (connected && account.isNotBlank()) "@$account" else app.desc,
-                    fontSize = 11.5.sp,
-                    color = Flux.text3,
-                    lineHeight = 16.7.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (connected) Flux.accentSoft else Color(0xFF0C0F12))
-                    .border(1.dp, if (connected) Flux.accentLine else Flux.line, RoundedCornerShape(16.dp))
-                    .clickable { onToggle() }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (connected) "已连接" else "连接",
-                    fontSize = 12.sp,
-                    color = if (connected) Flux.accent else Flux.text2,
-                )
-            }
-        }
-        Hairline()
+        Text(status, color = Flux.text2, fontSize = 12.sp)
+        Spacer(Modifier.width(6.dp))
+        FIcon(FIcon.ChevronRight, size = 16.dp, color = Flux.text3)
     }
 }

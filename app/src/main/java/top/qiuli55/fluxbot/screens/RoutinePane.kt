@@ -120,7 +120,7 @@ internal fun RoutinePaneContent(
     when {
         loading -> V040Loading("正在读取例程…")
         error.isNotBlank() -> V040Error(error, onRetry)
-        !remote -> V040Empty("本地演示 Bot 没有例程。\n连接远端 Bot 后，在对话里让它创建一个。")
+        !remote -> V040Empty("仅本机 Bot 没有远端例程。\n连接远端 Bot 后，在对话里让它创建一个。")
         routines.isEmpty() -> V040Empty("还没有例程。\n在对话里说「每周一早上九点帮我汇总上周发布」，Bot 会自己创建。")
         else -> FluxCard {
             routines.forEachIndexed { index, item ->

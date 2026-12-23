@@ -1,7 +1,10 @@
 package top.qiuli55.fluxbot.screens
 
+import android.provider.OpenableColumns
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -35,16 +38,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,21 +100,34 @@ import top.qiuli55.fluxbot.data.appendLocalMessage
 import top.qiuli55.fluxbot.data.applyConversationEvent
 import top.qiuli55.fluxbot.data.beginLocalTurn
 import top.qiuli55.fluxbot.data.createChatStreamState
+import top.qiuli55.fluxbot.data.nextReconnectDelay
 import top.qiuli55.fluxbot.data.parseTaskStreamEvent
 import top.qiuli55.fluxbot.data.reconcileHistory
 import top.qiuli55.fluxbot.data.removeMessage
 import top.qiuli55.fluxbot.data.setConversationMessages
-import top.qiuli55.fluxbot.data.streamingText
+import top.qiuli55.fluxbot.data.streamingMessages
 import top.qiuli55.fluxbot.data.toAppMessage
 import top.qiuli55.fluxbot.data.toRemoteMessage
 import org.json.JSONObject
 import top.qiuli55.fluxbot.data.ComponentAction
 import top.qiuli55.fluxbot.data.ComponentNode
 import top.qiuli55.fluxbot.data.Message
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_BUILTIN
 import top.qiuli55.fluxbot.data.PendingDecision
-import top.qiuli55.fluxbot.data.listRoutineDetails
+import top.qiuli55.fluxbot.data.OutboxEntry
+import top.qiuli55.fluxbot.data.RemoteTurn
+import top.qiuli55.fluxbot.data.RemoteWork
+import top.qiuli55.fluxbot.data.canOpenFlux
+import top.qiuli55.fluxbot.data.fluxOpenUri
+import top.qiuli55.fluxbot.data.SendOutbox
+import top.qiuli55.fluxbot.data.SendOutboxListener
+import top.qiuli55.fluxbot.data.advanceConversationCursor
+import top.qiuli55.fluxbot.data.reconcileTurn
+import top.qiuli55.fluxbot.data.confirmTurnStart
 import top.qiuli55.fluxbot.data.routineTriggerSummary
 import top.qiuli55.fluxbot.data.updateRoutineDetail
+import top.qiuli55.fluxbot.data.PendingAttachment
+import top.qiuli55.fluxbot.data.selectAttachments
 import top.qiuli55.fluxbot.nav.LocalStore
 import top.qiuli55.fluxbot.nav.LocalUi
 import top.qiuli55.fluxbot.nav.Route
@@ -144,18 +167,105 @@ fun ChatScreen(botId: String) {
     }
 
     val messages = bot.messages
-    var input by remember { mutableStateOf("") }
+    var input by remember(store.accountId, botId) { mutableStateOf(store.loadChatDraft(botId)) }
+    LaunchedEffect(store.accountId, botId, input) {
+        store.saveChatDraft(botId, input)
+    }
+    LaunchedEffect(botId, store.accountId) { store.refreshBuiltinStatus() }
     var typing by remember { mutableStateOf(false) }
-    var workingBots by remember { mutableStateOf<List<Bot>>(emptyList()) }
     var pendingDecision by remember(botId) { mutableStateOf<PendingDecision?>(null) }
     var approving by remember(botId) { mutableStateOf(false) }
     var awaitingApproval by remember(botId) { mutableStateOf(false) }
     var activeTurnId by remember(botId) { mutableStateOf("") }
     var turnInFlight by remember(botId) { mutableStateOf(false) }
+    var pendingEntries by remember(botId) { mutableStateOf<List<OutboxEntry>>(emptyList()) }
+    var sendErrors by remember(botId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var chatTaskId by remember(botId) { mutableStateOf(bot.chatTaskId) }
+    var streamError by remember(botId) { mutableStateOf("") }
+    var conversationReady by remember(botId) { mutableStateOf(false) }
+    var conversationEventsSupported by remember(botId) { mutableStateOf(true) }
+    var conversationRefreshing by remember(botId) { mutableStateOf(false) }
+    var attachments by remember(botId) { mutableStateOf<List<PendingAttachment>>(emptyList()) }
+    var attachmentError by remember(botId) { mutableStateOf("") }
+    var attachmentScope by remember(botId) { mutableIntStateOf(0) }
+    var workBusy by remember(botId) { mutableStateOf("") }
+    var workError by remember(botId) { mutableStateOf("") }
+    var stopPickerOpen by remember(botId) { mutableStateOf(false) }
+    var claimOpen by remember(botId) { mutableStateOf(false) }
+    var claimInput by remember(botId) { mutableStateOf("") }
+    var claimBusy by remember(botId) { mutableStateOf(false) }
+    var followSupported by remember(botId) { mutableStateOf(false) }
+    var claimNonce by remember(botId) { mutableIntStateOf(0) }
+    val claimRequestId = remember(botId) { UUID.randomUUID().toString() }
+    var followNextSend by remember(botId) { mutableStateOf(false) }
+    val workActionIds = remember(botId) { mutableMapOf<String, String>() }
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val contentResolver = context.contentResolver
+    val uploadingAttachments = remember(botId) { mutableSetOf<String>() }
 
     val remoteChat = bot.remote && !bot.group && bot.id.isNotBlank()
+
+    LaunchedEffect(botId, remoteChat) {
+        followSupported = remoteChat && runCatching {
+            store.api.nodeFeatures().features["flux_follow_v1"] == true
+        }.getOrDefault(false)
+    }
+
+    fun uploadAttachment(key: String) {
+        val item = attachments.firstOrNull { it.key == key } ?: return
+        if (!uploadingAttachments.add(key)) return
+        val expectedScope = attachmentScope
+        attachments = attachments.map { if (it.key == key) it.copy(error = "") else it }
+        ui.scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(item.uri)?.use { it.readBytes() }
+                        ?: throw ApiException("无法读取这个文件，请重新选择")
+                }
+                val uploadId = store.api.upload(item.name, item.mime, bytes)
+                if (expectedScope != attachmentScope || !uploadingAttachments.contains(key)) return@launch
+                attachments = attachments.map {
+                    if (it.key == key) it.copy(uploadId = uploadId, error = "") else it
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (expectedScope == attachmentScope && uploadingAttachments.contains(key)) {
+                    attachments = attachments.map {
+                        if (it.key == key) it.copy(error = e.message ?: "附件上传失败，请重试") else it
+                    }
+                }
+            } finally {
+                uploadingAttachments.remove(key)
+            }
+        }
+    }
+
+    fun addAttachments(uris: List<Uri>) {
+        attachmentError = ""
+        val candidates = uris.map { uri ->
+            var name = "附件"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0 && cursor.moveToFirst()) name = cursor.getString(column) ?: name
+            }
+            PendingAttachment(
+                key = UUID.randomUUID().toString(),
+                uri = uri,
+                name = name,
+                mime = contentResolver.getType(uri).orEmpty(),
+            )
+        }
+        val selected = selectAttachments(attachments, candidates)
+        attachments = selected.items
+        if (selected.overflow) attachmentError = "每条消息最多添加 5 个附件"
+        selected.added.forEach { uploadAttachment(it.key) }
+    }
+
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) addAttachments(uris)
+    }
 
     /**
      * 事件流的纯状态：负责 seq 去重、增量拼接、子任务归并。
@@ -170,25 +280,263 @@ fun ChatScreen(botId: String) {
     }
     /** 已应用的最大 seq；重连时作为 after_seq。网络线程只读，主线程推进。 */
     val seenSeq = remember(botId) { AtomicLong(0L) }
+    val outboxRef = remember(botId) { AtomicReference<SendOutbox?>(null) }
     /** 每次发消息后 +1，让对话流立即重连（新建对话任务后不用等退避）。 */
     var streamKick by remember(botId) { mutableIntStateOf(0) }
     /** 兜底回复的 turnId -> 本地消息 id：流里的最终消息到达时替换掉，避免重复正文。 */
     val fallbackReplies = remember(botId) { mutableMapOf<String, String>() }
     val turnStreamHandles = remember(botId) { ConcurrentHashMap.newKeySet<HttpStream>() }
     val turnStreamScope = rememberCoroutineScope()
+    lateinit var syncStreamMessages: (ChatStreamState, ChatStreamState) -> Unit
+    lateinit var handleStreamEvent: (TaskStreamEvent, Boolean) -> Unit
+    lateinit var watchTurnStream: (String) -> Unit
+    lateinit var waitTurn: suspend (String) -> Unit
+
+    suspend fun installSnapshot(snapshot: top.qiuli55.fluxbot.data.ConversationSnapshot) {
+        if (snapshot.chatTaskId.isNotBlank()) chatTaskId = snapshot.chatTaskId
+        val previous = streamState
+        var next = setConversationMessages(
+            previous, snapshot.messages, snapshot.works, snapshot.snapshotSeq,
+        )
+        snapshot.activeTurns.forEach { turn -> next = reconcileTurn(next, turn) }
+        streamState = next
+        syncStreamMessages(previous, next)
+        snapshot.snapshotSeq?.let { seenSeq.set(maxOf(seenSeq.get(), it)) }
+    }
+
+    suspend fun catchUpConversation() {
+        if (!remoteChat || !conversationEventsSupported) return
+        try {
+            var after = seenSeq.get()
+            while (true) {
+                val page = store.api.conversationEvents(botId, after)
+                if (page.resetRequired || (page.minAvailableSeq != null && after < page.minAvailableSeq - 1)) {
+                    installSnapshot(store.api.conversationSnapshot(botId))
+                    return
+                }
+                page.events.forEach { handleStreamEvent(it, true) }
+                seenSeq.set(maxOf(seenSeq.get(), page.nextSeq))
+                streamState = advanceConversationCursor(streamState, seenSeq.get())
+                if (!page.hasMore || page.nextSeq <= after ||
+                    (page.events.isEmpty() && page.nextSeq == after)
+                ) return
+                after = page.nextSeq
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            if (e.status == 404) conversationEventsSupported = false
+            else if (e.status == 401) throw e
+            else streamError = e.message ?: "回复暂未同步"
+        } catch (e: Exception) {
+            streamError = e.message ?: "回复暂未同步，重连后会继续更新"
+        }
+    }
+
+    suspend fun refreshConversation() {
+        conversationRefreshing = true
+        try {
+        installSnapshot(store.api.conversationSnapshot(botId))
+        store.reconcileMessages(
+            botId,
+            streamState.messages.map { it.toAppMessage(store.clock()) },
+            streamState.messages.mapTo(HashSet()) { it.id },
+        )
+        catchUpConversation()
+        } finally {
+            conversationRefreshing = false
+        }
+    }
+
+    fun workRequestId(key: String): String = workActionIds.getOrPut(key) { UUID.randomUUID().toString() }
+
+    fun performWorkAction(work: RemoteWork, action: String, deliveryId: String = "") {
+        val busyKey = work.id + action + deliveryId
+        if (workBusy.isNotEmpty() || action !in listOf("cancel", "resume", "retry_delivery")) return
+        workBusy = busyKey
+        workError = ""
+        val key = "work:${work.id}:$action:$deliveryId"
+        ui.scope.launch {
+            try {
+                val accepted = store.api.workAction(
+                    work.id, action, workRequestId(key), work.revision, deliveryId,
+                )
+                // 202 只表示操作已登记。查询权威工作视图后再更新卡片。
+                val refreshed = accepted ?: store.api.work(work.id)
+                    ?: throw ApiException("工作状态暂未同步，请稍后刷新")
+                streamState = setConversationMessages(streamState, streamState.messages, listOf(refreshed))
+                refreshConversation()
+                workActionIds.remove(key)
+                ui.showToast(when (action) {
+                    "cancel" -> "停止请求已提交"
+                    "resume" -> "已请求继续"
+                    else -> "已请求重新发送"
+                })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workError = e.message ?: "操作暂未确认，请重试"
+            } finally {
+                workBusy = ""
+            }
+        }
+    }
+
+    fun chooseWorkOption(work: RemoteWork, option: String) {
+        val decision = work.decision ?: return
+        if (workBusy.isNotEmpty()) return
+        workBusy = work.id + "decision"
+        workError = ""
+        val key = "decision:${decision.decisionId}:$option"
+        ui.scope.launch {
+            try {
+                store.api.chooseDecision(
+                    decision.taskId, decision.decisionId, option,
+                    decision.expectedRevision, workRequestId(key),
+                )
+                refreshConversation()
+                workActionIds.remove(key)
+                ui.showToast(if (option == "拒绝") "已拒绝" else "决定已提交")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workError = e.message ?: "决定暂未确认，请重试"
+            } finally {
+                workBusy = ""
+            }
+        }
+    }
+
+    fun openFlux(work: RemoteWork) {
+        if (!canOpenFlux(work)) {
+            workError = "这份分享已过期或暂时未同步，请先恢复连接"
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fluxOpenUri(work.fluxFollow!!.openRef)))
+        runCatching { context.startActivity(intent) }.onFailure {
+            workError = "未找到 Flux 应用，请在已安装 Flux 的设备上打开原任务"
+        }
+    }
+
+    fun unfollow(work: RemoteWork) {
+        val follow = work.fluxFollow ?: return
+        if (workBusy.isNotEmpty() || "unfollow" !in work.actions) return
+        workBusy = work.id + "unfollow"
+        ui.scope.launch {
+            try {
+                store.api.unfollowFluxLink(follow.linkRef)
+                val redacted = RemoteWork(
+                    id = work.id,
+                    botId = work.botId,
+                    revision = work.revision,
+                    state = "revoked",
+                    fluxFollow = follow.copy(sync = "revoked", revoked = true, openRef = ""),
+                )
+                streamState = setConversationMessages(
+                    streamState,
+                    streamState.messages,
+                    emptyList(),
+                )
+                streamState = streamState.copy(
+                    works = streamState.works.map { if (it.id == work.id) redacted else it },
+                )
+                refreshConversation()
+                ui.showToast("已停止关注")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workError = e.message ?: "停止关注暂未确认，请重试"
+            } finally {
+                workBusy = ""
+            }
+        }
+    }
+
+    fun claimFluxLink() {
+        val invite = claimInput.trim()
+        if (invite.isBlank() || claimBusy) return
+        claimBusy = true
+        ui.scope.launch {
+            try {
+                store.api.claimFluxLink(invite, claimRequestId)
+                refreshConversation()
+                claimInput = ""
+                claimOpen = false
+                ui.showToast("已关联到这段私聊")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                workError = e.message ?: "邀请暂未确认，请重试"
+            } finally {
+                claimBusy = false
+            }
+        }
+    }
 
     DisposableEffect(botId) {
         onDispose {
+            attachmentScope++
+            uploadingAttachments.clear()
+            outboxRef.getAndSet(null)?.stop()
             turnStreamHandles.toList().forEach { runCatching { it.close() } }
             turnStreamHandles.clear()
         }
     }
 
+    LaunchedEffect(botId, remoteChat, store.accountId) {
+        if (!remoteChat) return@LaunchedEffect
+        lateinit var outbox: SendOutbox
+        val listener = object : SendOutboxListener {
+            override fun changed(entries: List<OutboxEntry>) {
+                if (outboxRef.get() !== outbox) return
+                pendingEntries = entries
+                entries.forEach { entry ->
+                    val local = Message(
+                        id = "local-" + entry.clientTurnId, role = "user", text = entry.content,
+                        time = store.clock(), payload = mapOf("client_turn_id" to entry.clientTurnId),
+                    )
+                    streamState = appendLocalMessage(streamState, local.toRemoteMessage())
+                    store.upsertStreamMessage(botId, local.toRemoteMessage())
+                }
+            }
+
+            override fun accepted(entry: OutboxEntry, turn: RemoteTurn) {
+                if (outboxRef.get() !== outbox) return
+                sendErrors = sendErrors - entry.clientTurnId
+                val previous = streamState
+                streamState = confirmTurnStart(streamState, entry.clientTurnId, turn)
+                syncStreamMessages(previous, streamState)
+                activeTurnId = turn.id
+                streamKick++
+                watchTurnStream(turn.id)
+                ui.scope.launch {
+                    waitTurn(turn.id)
+                    if (store.bot(botId)?.remote == true) catchUpConversation()
+                }
+            }
+
+            override fun failed(entry: OutboxEntry, error: Throwable) {
+                if (outboxRef.get() === outbox) {
+                    sendErrors = sendErrors + (entry.clientTurnId to (error.message ?: "发送暂未确认"))
+                }
+            }
+        }
+        outbox = store.createSendOutbox(botId, listener)
+        outboxRef.set(outbox)
+        try {
+            outbox.restore()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            streamError = e.message ?: "无法恢复待发消息"
+        }
+    }
+
     /** 把本次事件真正改变的消息写回 Store；每段增量不落盘，最终消息才持久化。 */
-    fun syncStreamMessages(previous: ChatStreamState, next: ChatStreamState) {
+    syncStreamMessages = { previous, next ->
         val before = previous.messages.associateBy { it.id }
         next.messages.forEach { message ->
-            if (message.id == STREAMING_MESSAGE_ID) return@forEach
+        if (message.id.startsWith(STREAMING_MESSAGE_ID)) return@forEach
             if (before[message.id] != message) store.upsertStreamMessage(botId, message)
         }
     }
@@ -214,14 +562,15 @@ fun ChatScreen(botId: String) {
     }
 
     /** 在主线程应用一条事件；seq 已在网络线程推进过时这里会直接忽略重放。 */
-    fun handleStreamData(raw: String) {
-        val event = parseTaskStreamEvent(raw) ?: return
-        if (event.seq <= seenSeq.get()) return
-        seenSeq.set(event.seq)
+    handleStreamEvent = handler@{ event, fullConversation ->
+        if (fullConversation) {
+            if (event.seq <= seenSeq.get()) return@handler
+            seenSeq.set(event.seq)
+        }
         dropFallbackReply(event)
         val previous = streamState
-        val next = applyConversationEvent(previous, event)
-        if (next === previous) return
+        val next = applyConversationEvent(previous, event, fullConversation)
+        if (next === previous) return@handler
         streamState = next
         // 增量只更新界面上的流式气泡；其它事件（最终消息 / 用户消息 / 子任务）才写回 Store。
         if (event.type != "assistant_delta" && event.type != "assistant_start" &&
@@ -231,13 +580,18 @@ fun ChatScreen(botId: String) {
         }
     }
 
+    fun handleStreamData(raw: String, fullConversation: Boolean) {
+        parseTaskStreamEvent(raw)?.let { handleStreamEvent(it, fullConversation) }
+    }
+
     /** 本机刚发起的回合再单独订阅一次：对话流暂不可用时仍能实时看到回复。 */
-    fun watchTurnStream(turnId: String) {
+    watchTurnStream = { turnId ->
         turnStreamScope.launch {
             var handle: HttpStream? = null
+            var turnSeq = 0L
             try {
                 withContext(Dispatchers.IO) {
-                    handle = store.api.turnStream(botId, turnId, seenSeq.get())
+                    handle = store.api.turnStream(botId, turnId, turnSeq)
                         .also { turnStreamHandles.add(it) }
                     val decoder = SseDecoder()
                     val reader = handle!!.body.bufferedReader(Charsets.UTF_8)
@@ -247,9 +601,10 @@ fun ChatScreen(botId: String) {
                         if (read < 0) break
                         for (frame in decoder.push(String(buffer, 0, read))) {
                             if (frame.event.isNullOrEmpty() || frame.event == TURN_STREAM_EVENT) {
-                                withContext(Dispatchers.Main.immediate) {
-                                    handleStreamData(frame.data)
-                                }
+                                val event = parseTaskStreamEvent(frame.data) ?: continue
+                                if (event.seq <= turnSeq) continue
+                                turnSeq = event.seq
+                                withContext(Dispatchers.Main.immediate) { handleStreamEvent(event, false) }
                             }
                         }
                     }
@@ -275,7 +630,7 @@ fun ChatScreen(botId: String) {
         val b = store.bot(botId) ?: return
         if (!b.remote || b.group || b.id.isBlank()) return
         try {
-            val list = store.api.listPendingDecisions(b.id, b.chatTaskId)
+            val list = store.api.listPendingDecisions(b.id, chatTaskId)
             pendingDecision = list.firstOrNull()
             if (list.isNotEmpty()) awaitingApproval = true
         } catch (e: CancellationException) {
@@ -297,18 +652,19 @@ fun ChatScreen(botId: String) {
      * 整段对话的实时流：只要聊天页可见就一直保持，回合结束后不关闭
      * （后台子任务与例程结果随后才回来）。发消息时通过 [streamKick] 立即重连。
      */
-    LaunchedEffect(botId, remoteChat, streamKick) {
-        if (!remoteChat) return@LaunchedEffect
+    LaunchedEffect(botId, remoteChat, conversationReady, streamKick) {
+        if (!remoteChat || !conversationReady || !conversationEventsSupported) return@LaunchedEffect
         val open = AtomicReference<HttpStream?>(null)
         val worker = launch(Dispatchers.IO) {
             var backoff = 800L
             while (isActive) {
+                var connectedAt = System.nanoTime()
                 try {
+                    if (!conversationEventsSupported) break
                     val handle = store.api.conversationStream(botId, seenSeq.get())
                     open.set(handle)
                     turnStreamHandles.add(handle)
-                    // 连上就重置退避；没有对话任务时服务端会立刻发一个空流结束，稍后重试。
-                    backoff = 800L
+                    connectedAt = System.nanoTime()
                     val decoder = SseDecoder()
                     val reader = handle.body.bufferedReader(Charsets.UTF_8)
                     val buffer = CharArray(4_096)
@@ -320,7 +676,7 @@ fun ChatScreen(botId: String) {
                                 frame.event == CONVERSATION_STREAM_EVENT
                             ) {
                                 withContext(Dispatchers.Main.immediate) {
-                                    handleStreamData(frame.data)
+                                    handleStreamData(frame.data, true)
                                 }
                             }
                         }
@@ -329,7 +685,7 @@ fun ChatScreen(botId: String) {
                     if (tail != null &&
                         (tail.event.isNullOrEmpty() || tail.event == CONVERSATION_STREAM_EVENT)
                     ) {
-                        withContext(Dispatchers.Main.immediate) { handleStreamData(tail.data) }
+                        withContext(Dispatchers.Main.immediate) { handleStreamData(tail.data, true) }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -337,6 +693,10 @@ fun ChatScreen(botId: String) {
                     if (!isActive) break
                     // 登录态已失效：交给全局过期回调，别在这里无限重试。
                     if (e is ApiException && e.status == 401) break
+                    if (e is ApiException && e.status == 404) {
+                        withContext(Dispatchers.Main.immediate) { conversationEventsSupported = false }
+                        break
+                    }
                 } finally {
                     open.getAndSet(null)?.let {
                         turnStreamHandles.remove(it)
@@ -344,8 +704,11 @@ fun ChatScreen(botId: String) {
                     }
                 }
                 if (!isActive) break
+                runCatching { catchUpConversation() }
+                if (!conversationEventsSupported) break
+                withContext(Dispatchers.Main.immediate) { outboxRef.get()?.let { outbox -> ui.scope.launch { outbox.reconnect() } } }
                 delay(backoff)
-                backoff = (backoff * 2).coerceAtMost(5_000)
+                backoff = nextReconnectDelay(backoff, (System.nanoTime() - connectedAt) / 1_000_000)
             }
         }
         try {
@@ -357,32 +720,6 @@ fun ChatScreen(botId: String) {
                 runCatching { it.close() }
             }
             worker.cancel()
-        }
-    }
-
-    /** 一轮结束后对比例程列表：Bot 新建的例程在对话里补一张本地卡片。 */
-    suspend fun announceNewRoutines(before: Set<String>) {
-        try {
-            store.api.listRoutineDetails(botId)
-                .filter { it.id !in before }
-                .forEach { routine ->
-                    store.addMessage(
-                        botId = botId,
-                        role = "bot",
-                        text = "Bot 已为你创建例程 ${routine.name}",
-                        kind = "routine_created",
-                        payload = mapOf(
-                            "routine_id" to routine.id,
-                            "name" to routine.name,
-                            "schedule" to routineTriggerSummary(routine),
-                            "next" to routine.nextRunAt,
-                        ),
-                    )
-                }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // 只是补卡片，失败不打扰对话。
         }
     }
 
@@ -415,8 +752,8 @@ fun ChatScreen(botId: String) {
     }
 
     // 等这一轮结束；若超时但服务端仍在等用户批准，保留卡片而不是报硬失败。
-    suspend fun waitTurn(turnId: String) {
-        val b = store.bot(botId) ?: return
+    waitTurn = waiter@{ turnId ->
+        val b = store.bot(botId) ?: return@waiter
         turnInFlight = true
         store.setWorking(b.id, true)
         try {
@@ -447,7 +784,8 @@ fun ChatScreen(botId: String) {
                 }
                 if (!rendered) addFallbackReply(turnId, reply)
             } else {
-                addFallbackReply(turnId, "模型没有返回内容")
+                // 空正文不伪装成 Bot 回答，让用户刷新权威状态。
+                streamError = "这一轮没有可显示的回复，请刷新核对"
             }
             store.markRead(botId)
             pollPendingDecisions()
@@ -465,12 +803,12 @@ fun ChatScreen(botId: String) {
                 pendingDecision = stillPending.first()
                 awaitingApproval = true
                 typing = false
-                return
+                return@waiter
             }
             activeTurnId = ""
             awaitingApproval = false
             typing = false
-            store.addMessage(botId, "bot", e.message ?: "模型返回异常")
+            streamError = e.message ?: "回复暂未确认，请刷新重试"
         } finally {
             turnInFlight = false
             typing = false
@@ -519,97 +857,124 @@ fun ChatScreen(botId: String) {
                 respondDecision(option)
             }
             action.type == "server" -> {
-                ui.showToast("已提交：${action.name}")
+                ui.showToast("暂不支持这个操作")
             }
         }
     }
 
-    // 远端 Bot：进入会话时拉取历史（服务端是真相源；同一子任务的多条状态在这里已归并）。
-    LaunchedEffect(botId) {
+    // 先固定旧节点的高水位，再读取历史并补拉，避免首屏历史覆盖到读期间的新事件。
+    LaunchedEffect(botId, remoteChat) {
         val b = store.bot(botId) ?: return@LaunchedEffect
         if (!b.remote || b.group || b.id.isBlank()) return@LaunchedEffect
-        val list = try {
-            store.api.conversation(b.id)
+        try {
+            val features = try {
+                store.api.nodeFeatures()
+            } catch (e: ApiException) {
+                if (e.status == 404) null else throw e
+            }
+            val consistentSnapshot = features?.features?.get("conversation_events_v1") == true
+            val highWater = if (consistentSnapshot) 0L else try {
+                val page = store.api.conversationEvents(botId, 0, 1)
+                maxOf(page.latestSeq, page.nextSeq)
+            } catch (e: ApiException) {
+                if (e.status == 404) {
+                    conversationEventsSupported = false
+                    0L
+                } else throw e
+            }
+            val snapshot = store.api.conversationSnapshot(botId)
+            installSnapshot(snapshot)
+            val now = store.clock()
+            val fresh = snapshot.messages.map { it.toAppMessage(now) }
+            store.reconcileMessages(botId, fresh, streamState.messages.mapTo(HashSet()) { it.id })
+            if (snapshot.snapshotSeq == null && highWater > 0) {
+                seenSeq.set(maxOf(seenSeq.get(), highWater))
+                streamState = advanceConversationCursor(streamState, highWater)
+            }
+            if (consistentSnapshot || highWater > 0) catchUpConversation()
+            conversationReady = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emptyList()
-        }
-        if (list.isEmpty()) return@LaunchedEffect
-        streamState = setConversationMessages(streamState, list)
-        val now = store.clock()
-        // 历史 id 用服务端 id：事件流重放时据此去重；本机作答状态与例程卡片保留。
-        val fresh = list.map { it.toAppMessage(now) }
-        store.replaceMessages(botId, reconcileHistory(fresh, store.bot(botId)?.messages.orEmpty()))
-    }
-
-    // 流式气泡单独叠加在持久化消息之后，避免每个增量都写一次磁盘。
-    val liveAssistantText = streamingText(streamState)
-    val displayMessages = remember(messages, liveAssistantText) {
-        if (liveAssistantText.isEmpty()) {
-            messages
-        } else {
-            messages + Message(
-                id = STREAMING_MESSAGE_ID,
-                role = "bot",
-                text = liveAssistantText,
-                time = store.clock(),
-                kind = "text",
-            )
+            streamError = e.message ?: "对话暂未加载，请稍后重试"
         }
     }
-    val showTyping = typing && liveAssistantText.isEmpty()
 
-    val itemCount = 1 + displayMessages.size +
-        (if (showTyping) 1 else 0) +
-        (if (workingBots.isNotEmpty()) 1 else 0)
-    LaunchedEffect(itemCount) {
-        if (itemCount > 0) listState.scrollToItem(itemCount - 1)
+    // 状态里保留每一轮的流式消息，不能因并发或快照更新丢掉尚未持久化的气泡。
+    val displayMessages = streamState.messages.map { it.toAppMessage(store.clock()) }
+    val itemCount = 1 + displayMessages.size + streamState.works.size
+    val nearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= info.totalItemsCount - 2
+        }
+    }
+    LaunchedEffect(itemCount, displayMessages.lastOrNull()?.text) {
+        if (itemCount > 0 && (nearBottom || followNextSend)) {
+            listState.scrollToItem(itemCount - 1)
+        }
+        followNextSend = false
     }
 
-    fun submit(raw: String) {
+    fun submit(raw: String, attachmentIds: List<String> = emptyList()) {
         val text = raw.trim()
-        if (text.isEmpty()) return
+        if ((text.isEmpty() && attachmentIds.isEmpty()) || bot.group) return
+        val submittedAttachments = attachments.filter { it.uploadId in attachmentIds }
+        store.saveChatDraft(botId, raw)
+        store.builtinSendBlock(bot)?.let { reason ->
+            ui.showToast(reason)
+            if (bot.modelSource == MODEL_SOURCE_BUILTIN && !store.cloud.isLoggedIn) {
+                ui.reset(Route.Login)
+            }
+            return
+        }
         // 用户在输入框直接发言：此前还没作答的选择卡视为跳过，之后不可再提交。
         store.skipPendingChoices(botId)
         input = ""
+        store.clearChatDraft(botId)
+        if (attachmentIds.isNotEmpty()) {
+            attachments.forEach { uploadingAttachments.remove(it.key) }
+            attachments = emptyList()
+            attachmentError = ""
+        }
+        followNextSend = true
         // 乐观消息用 local- 前缀：服务端回显同内容时事件流会就地替换它。
-        val localId = "local-${UUID.randomUUID()}"
-        val localMessage = store.addMessage(botId, "user", text, id = localId)
+        val clientTurnId = UUID.randomUUID().toString()
+        val localMessage = Message(
+            id = "local-$clientTurnId",
+            role = "user",
+            text = text,
+            time = store.clock(),
+            payload = mapOf("client_turn_id" to clientTurnId),
+        )
         streamState = appendLocalMessage(streamState, localMessage.toRemoteMessage())
-        store.setWorking(botId, true)
 
-        // 远端 Bot 的单聊走异步会话接口：发起一轮 → 长轮询到结束。
+        // 所有远端请求先进入安全队列。离线、切页或进程终止都不能制造假成功。
         if (!bot.group && bot.remote && bot.id.isNotBlank()) {
+            val outbox = outboxRef.get()
+            if (outbox == null) {
+                input = raw
+                attachments = submittedAttachments
+                streamState = removeMessage(streamState, localMessage.id)
+                sendErrors = sendErrors + (clientTurnId to "对话还在连接，请稍后重试")
+                return
+            }
             ui.scope.launch {
                 typing = true
-                val routinesBefore = runCatching {
-                    store.api.listRoutineDetails(bot.id).map { it.id }.toSet()
-                }.getOrNull()
                 try {
-                    val clientTurnId = UUID.randomUUID().toString()
-                    val started = try {
-                        store.api.startTurn(bot.id, text, clientTurnId)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        store.addMessage(botId, "bot", "发送失败：${e.message ?: "未知错误"}")
-                        return@launch
-                    }
-                    activeTurnId = started.id
-                    awaitingApproval = false
-                    // 本机回合：清掉旧气泡，允许接收这一轮的增量。
-                    streamState = beginLocalTurn(streamState, started.id)
-                    // 首条消息会创建对话任务：立即重连对话流，不必等退避。
-                    streamKick++
-                    watchTurnStream(started.id)
-                    // 回合刚开始就立即查一次，别让批准卡片等下一个 2 秒轮询。
-                    pollPendingDecisions()
-                    waitTurn(started.id)
-                    routinesBefore?.let { announceNewRoutines(it) }
-                } finally {
-                    typing = false
-                    store.setWorking(botId, false)
+                    outbox.enqueue(text, clientTurnId = clientTurnId, attachmentIds = attachmentIds)
+                    sendErrors = sendErrors - clientTurnId
+                } catch (e: CancellationException) {
+                    input = raw
+                    attachments = submittedAttachments
+                    streamState = removeMessage(streamState, localMessage.id)
+                    throw e
+                } catch (e: Exception) {
+                    input = raw
+                    attachments = submittedAttachments
+                    streamState = removeMessage(streamState, localMessage.id)
+                    sendErrors = sendErrors + (clientTurnId to (e.message ?: "发送暂未确认"))
                 }
             }
             return
@@ -617,6 +982,7 @@ fun ChatScreen(botId: String) {
 
         // 本地 Bot 的单聊仍交给旧任务接口，用真实模型回复（不再本地模拟）。
         if (!bot.group) {
+            store.setWorking(botId, true)
             ui.scope.launch {
                 typing = true
                 try {
@@ -647,7 +1013,7 @@ fun ChatScreen(botId: String) {
                     throw e
                 } catch (e: Exception) {
                     typing = false
-                    store.addMessage(botId, "bot", "后端没有响应：${e.message ?: "未知错误"}")
+                    streamError = e.message ?: "发送暂未确认，请重试"
                 } finally {
                     store.setWorking(botId, false)
                 }
@@ -655,57 +1021,7 @@ fun ChatScreen(botId: String) {
             return
         }
 
-        // 群聊：每个成员各用自己的会话并行向后端要回复，谁先返回谁先上屏。
-        ui.scope.launch {
-            val members = store.groupMembers(bot)
-            if (members.isEmpty()) {
-                store.setWorking(botId, false)
-                return@launch
-            }
-            workingBots = members
-            members.forEach { store.setWorking(it.id, true) }
-            coroutineScope {
-                members.forEach { member ->
-                    launch {
-                        try {
-                            var taskId = store.bot(member.id)?.taskId?.takeUnless { it == "null" }.orEmpty()
-                            if (taskId.isEmpty()) {
-                                taskId = store.api.createTask(
-                                    text, member.name, member.shape, member.palette,
-                                    member.model, member.modelKeyId,
-                                )
-                                store.setTaskId(member.id, taskId)
-                            }
-                            val seq = store.api.lastSeq(taskId)
-                            val send = ui.scope.async<Throwable?> {
-                                try {
-                                    store.api.sendMessage(taskId, text)
-                                    null
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Throwable) {
-                                    e
-                                }
-                            }
-                            val reply = store.api.waitForReply(taskId, seq, send = send)
-                            store.addMessage(botId, "bot", reply, sender = member.name)
-                            store.markRead(botId)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            store.addMessage(
-                                botId, "bot", "没有响应：${e.message ?: "未知错误"}", sender = member.name,
-                            )
-                        } finally {
-                            store.setWorking(member.id, false)
-                            workingBots = workingBots.filterNot { it.id == member.id }
-                        }
-                    }
-                }
-            }
-            workingBots = emptyList()
-            store.setWorking(botId, false)
-        }
+        // 旧本机群没有服务端轮次与权限边界，保留只读历史，不向成员私聊扇出。
     }
 
     /**
@@ -779,13 +1095,61 @@ fun ChatScreen(botId: String) {
                         ui.sheet = Sheet.RoutineDetail(botId, routineId)
                     },
                     onPauseRoutine = ::pauseRoutine,
+                    deliveryState = when {
+                        sendErrors.containsKey(msg.payload["client_turn_id"]) -> "发送未确认"
+                        msg.id.startsWith("local-") && pendingEntries.any {
+                            it.clientTurnId == msg.payload["client_turn_id"]
+                        } -> "等待服务器确认"
+                        else -> ""
+                    },
+                    deliveryError = sendErrors[msg.payload["client_turn_id"]].orEmpty(),
+                    onRetrySend = {
+                        val id = msg.payload["client_turn_id"].orEmpty()
+                        sendErrors = sendErrors - id
+                        ui.scope.launch {
+                            try {
+                                outboxRef.get()?.retry(id)
+                            } catch (e: Exception) {
+                                sendErrors = sendErrors + (id to (e.message ?: "重试失败"))
+                            }
+                        }
+                    },
+                    onDiscardSend = {
+                        val id = msg.payload["client_turn_id"].orEmpty()
+                        ui.scope.launch {
+                            try {
+                                outboxRef.get()?.discard(id)
+                                streamState = removeMessage(streamState, msg.id)
+                                store.removeMessage(botId, msg.id)
+                                sendErrors = sendErrors - id
+                            } catch (e: Exception) {
+                                sendErrors = sendErrors + (id to (e.message ?: "撤回失败"))
+                            }
+                        }
+                    },
                 )
             }
-            if (showTyping) {
-                item(key = "typing") { TypingRow() }
+            streamState.works.filter { it.fluxFollow?.sync != "revoked" }.forEach { work ->
+                item(key = "work-${work.id}") {
+                    RemoteWorkCard(
+                        work = work,
+                        busy = workBusy.isNotEmpty(),
+                        onAction = { action, deliveryId -> performWorkAction(work, action, deliveryId) },
+                        onChoose = { chooseWorkOption(work, it) },
+                        onOpenFlux = { openFlux(work) },
+                        onUnfollow = { unfollow(work) },
+                    )
+                }
             }
-            if (workingBots.isNotEmpty()) {
-                item(key = "working") { GroupWorkingRow(workingBots) }
+            if (followSupported) {
+                item(key = "flux-claim-entry") {
+                    Text(
+                        "连接 Flux 任务",
+                        color = Flux.accent,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { claimNonce += 1; claimOpen = true }.padding(12.dp),
+                    )
+                }
             }
         }
 
@@ -799,15 +1163,173 @@ fun ChatScreen(botId: String) {
                     onChoose = { respondDecision(it) },
                 )
             }
-            ChatChips { submit(it) }
+            if (!bot.group) ChatChips { submit(it) }
+            if (workError.isNotBlank()) {
+                Text(workError, color = Flux.danger, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            }
+            if (streamError.isNotBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        streamError,
+                        color = Flux.danger,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (remoteChat) {
+                        Text(
+                            "刷新",
+                            color = Flux.text,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !conversationRefreshing) {
+                                streamError = ""
+                                ui.scope.launch {
+                                    try {
+                                        refreshConversation()
+                                        streamError = ""
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        streamError = e.message ?: "刷新失败，请重试"
+                                    }
+                                }
+                            }.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            if (bot.group) {
+                Text(
+                    "这是旧版本机群聊，历史仅供查看。升级前不会向成员私聊发送消息。",
+                    color = Flux.text3,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            val stoppableWorks = streamState.works.filter { "cancel" in it.actions }
             ChatComposer(
-                hint = if (bot.group) "在群里发消息" else "发消息给 ${bot.name}",
+                hint = if (bot.group) "旧群聊仅供查看" else "发消息给 ${bot.name}",
                 input = input,
                 onInputChange = { input = it },
-                onSend = { submit(input) },
-                onAttach = { ui.sheet = Sheet.Attach(botId) },
+                onSend = { submit(input, attachments.mapNotNull { it.uploadId }) },
+                onAttach = {
+                    if (remoteChat) {
+                        attachmentPicker.launch(arrayOf("*/*"))
+                    } else {
+                        ui.showToast("这个 Bot 尚未连接远端，暂时不能发送附件")
+                    }
+                },
+                enabled = !bot.group,
+                hasAttachments = attachments.isNotEmpty(),
+                attachmentsReady = attachments.all { it.uploadId != null && it.error.isEmpty() },
+                canStop = !bot.group && input.isBlank() && attachments.isEmpty() && stoppableWorks.isNotEmpty(),
+                onStop = {
+                    if (stoppableWorks.size == 1) performWorkAction(stoppableWorks.first(), "cancel")
+                    else stopPickerOpen = true
+                },
             )
+            if (attachments.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(attachments, key = { it.key }) { attachment ->
+                        Column(
+                            Modifier.widthIn(max = 240.dp).clip(RoundedCornerShape(12.dp))
+                                .background(Flux.panel2).border(1.dp, Flux.line, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    attachment.name,
+                                    color = Flux.text,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (attachment.error.isNotBlank()) {
+                                    Text("重试", color = Flux.accent, fontSize = 11.sp,
+                                        modifier = Modifier.clickable { uploadAttachment(attachment.key) }.padding(4.dp))
+                                }
+                                Text("移除", color = Flux.text3, fontSize = 11.sp,
+                                    modifier = Modifier.clickable {
+                                        uploadingAttachments.remove(attachment.key)
+                                        attachments = attachments.filterNot { it.key == attachment.key }
+                                    }.padding(4.dp))
+                            }
+                            Text(
+                                attachment.error.ifBlank {
+                                    if (attachment.uploadId != null) "可以发送" else "正在上传"
+                                },
+                                color = if (attachment.error.isBlank()) Flux.text3 else Flux.danger,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(top = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (attachmentError.isNotBlank()) {
+                Text(attachmentError, color = Flux.danger, fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            }
         }
+    }
+    if (stopPickerOpen) {
+        val stoppableWorks = streamState.works.filter { "cancel" in it.actions }
+        AlertDialog(
+            onDismissRequest = { stopPickerOpen = false },
+            title = { Text("停止哪件工作？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    stoppableWorks.forEach { work ->
+                        Text(
+                            work.title.ifBlank { "未命名工作" },
+                            color = Flux.text,
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    stopPickerOpen = false
+                                    performWorkAction(work, "cancel")
+                                }
+                                .padding(14.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Text("取消", color = Flux.text2, modifier = Modifier.clickable { stopPickerOpen = false }.padding(12.dp))
+            },
+        )
+    }
+    if (claimOpen) {
+        AlertDialog(
+            onDismissRequest = { claimOpen = false },
+            title = { Text("连接 Flux 任务") },
+            text = {
+                Column {
+                    Text("在 Flux 的任务分享界面获取一次性邀请。邀请不会发送到聊天中。", color = Flux.text3, fontSize = 12.sp)
+                    key(claimNonce) { BasicTextField(
+                        value = claimInput,
+                        onValueChange = { claimInput = it },
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).background(Flux.panel3).padding(12.dp),
+                        textStyle = TextStyle(color = Flux.text, fontSize = 14.sp),
+                    ) }
+                }
+            },
+            confirmButton = {
+                Text(if (claimBusy) "正在核对…" else "核对并连接", color = if (claimInput.isBlank() || claimBusy) Flux.text4 else Flux.accent, modifier = Modifier.clickable(enabled = claimInput.isNotBlank() && !claimBusy) { claimFluxLink() }.padding(12.dp))
+            },
+            dismissButton = { Text("取消", color = Flux.text3, modifier = Modifier.clickable { claimOpen = false }.padding(12.dp)) },
+        )
     }
 }
 
@@ -844,8 +1366,13 @@ internal fun ChatComposer(
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onAttach: () -> Unit,
+    enabled: Boolean = true,
+    hasAttachments: Boolean = false,
+    attachmentsReady: Boolean = true,
+    canStop: Boolean = false,
+    onStop: () -> Unit = {},
 ) {
-    val canSend = input.trim().isNotEmpty()
+    val canSend = enabled && (input.trim().isNotEmpty() || hasAttachments) && attachmentsReady
     Row(
         Modifier
             .fillMaxWidth()
@@ -853,7 +1380,7 @@ internal fun ChatComposer(
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        RoundPlus(onAttach)
+        if (enabled) RoundPlus(onAttach)
         Row(
             Modifier
                 .weight(1f)
@@ -861,6 +1388,7 @@ internal fun ChatComposer(
                 .clip(RoundedCornerShape(20.dp))
                 .background(DockBg)
                 .border(1.dp, Flux.line, RoundedCornerShape(20.dp))
+                .alpha(if (enabled) 1f else 0.6f)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             Box(Modifier.weight(1f)) {
@@ -876,6 +1404,7 @@ internal fun ChatComposer(
                 BasicTextField(
                     value = input,
                     onValueChange = onInputChange,
+                    enabled = enabled,
                     textStyle = TextStyle(fontSize = 14.sp, color = Flux.text, lineHeight = 20.sp),
                     cursorBrush = SolidColor(Flux.accent),
                     maxLines = 5,
@@ -886,16 +1415,25 @@ internal fun ChatComposer(
                 )
             }
         }
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(Flux.accent)
-                .alpha(if (canSend) 1f else 0.35f)
-                .clickable(enabled = canSend) { onSend() },
-            contentAlignment = Alignment.Center,
-        ) {
-            FIcon(FIcon.Send, size = 18.dp, color = Flux.ink)
+        if (input.isBlank() && !hasAttachments && canStop) {
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(Flux.accent).clickable(onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(12.dp).clip(RoundedCornerShape(2.dp)).background(Flux.ink))
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Flux.accent)
+                    .alpha(if (canSend) 1f else 0.35f)
+                    .clickable(enabled = canSend) { onSend() },
+                contentAlignment = Alignment.Center,
+            ) {
+                FIcon(FIcon.Send, size = 18.dp, color = Flux.ink)
+            }
         }
     }
 }
@@ -935,18 +1473,15 @@ private fun ChatHead(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        OnlineDot(5.dp)
-                        Text(
-                            subtitleOverride ?: if (bot.group) {
-                                "${LocalStore.current.groupMembers(bot).size} 个成员 · 群聊"
-                            } else {
-                                "在线 · ${bot.computer}"
-                            },
-                            fontSize = 11.sp,
-                            color = Flux.text3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (bot.group || subtitleOverride != null) {
+                            Text(
+                                subtitleOverride ?: "${LocalStore.current.groupMembers(bot).size} 个成员 · 旧群聊只读",
+                                fontSize = 11.sp,
+                                color = Flux.text3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -971,6 +1506,10 @@ internal fun MessageRow(
     onOpenSubtask: (() -> Unit)? = null,
     onOpenRoutine: ((String) -> Unit)? = null,
     onPauseRoutine: ((String) -> Unit)? = null,
+    deliveryState: String = "",
+    deliveryError: String = "",
+    onRetrySend: () -> Unit = {},
+    onDiscardSend: () -> Unit = {},
 ) {
     if (msg.kind == "subtask" || msg.kind == "routine_created" || msg.kind == "decision_result") {
         InlineEventCard(msg, onOpenSubtask, onOpenRoutine, onPauseRoutine)
@@ -1020,7 +1559,7 @@ internal fun MessageRow(
                         .clip(shape)
                         .background(if (user) Flux.accentSoft else Flux.panel2)
                         .border(1.dp, if (user) Flux.accentLine else Flux.line, shape)
-                        .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                        .then(if (hasComponent) Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress) else Modifier)
                         .padding(
                             horizontal = if (hasComponent) 9.dp else 14.dp,
                             vertical = if (hasComponent) 8.dp else 11.dp,
@@ -1037,12 +1576,14 @@ internal fun MessageRow(
                             },
                         )
                     } else {
-                        Text(
-                            msg.displayText(),
-                            fontSize = 14.sp,
-                            lineHeight = 21.sp,
-                            color = if (user) Color(0xFFD9FFF1) else Color(0xFFDBE2DF),
-                        )
+                        SelectionContainer {
+                            Text(
+                                msg.displayText(),
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                color = if (user) Color(0xFFD9FFF1) else Color(0xFFDBE2DF),
+                            )
+                        }
                     }
                 }
                 Row(
@@ -1051,6 +1592,7 @@ internal fun MessageRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(msg.time, fontSize = 10.sp, color = Flux.text4)
+                    if (deliveryState.isNotBlank()) Text(deliveryState, fontSize = 10.sp, color = Flux.text3)
                     if (!user) {
                         // 高定规范：点赞 k=380 / c=18 微弹，一次回弹后归位。
                         FIcon(
@@ -1075,6 +1617,19 @@ internal fun MessageRow(
                                     }
                                 },
                         )
+                    }
+                }
+                if (deliveryError.isNotBlank()) {
+                    Text(
+                        deliveryError,
+                        color = Flux.danger,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 3.dp),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 5.dp)) {
+                        Text("重试", color = Flux.accent, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onRetrySend))
+                        Text("撤回", color = Flux.text3, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onDiscardSend))
                     }
                 }
             }
@@ -1652,7 +2207,7 @@ internal fun ChatSnapshot(
                     subtitleOverride = if (bot.group) {
                         "${groupMembers.size} 个成员 · 群聊"
                     } else {
-                        "在线 · ${bot.computer}"
+                        if (bot.remote) "远端 Bot" else "仅本机"
                     },
                 )
 

@@ -73,8 +73,15 @@ import top.qiuli55.fluxbot.data.Api
 import top.qiuli55.fluxbot.data.ApiException
 import top.qiuli55.fluxbot.data.Bot
 import top.qiuli55.fluxbot.data.CloudSettings
+import top.qiuli55.fluxbot.data.CustomTabsOAuthBrowser
 import top.qiuli55.fluxbot.data.DeviceLogin
 import top.qiuli55.fluxbot.data.ModelCatalog
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_BUILTIN
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_DEFAULT
+import top.qiuli55.fluxbot.data.MODEL_SOURCE_KEY
+import top.qiuli55.fluxbot.data.BuiltinProvisionState
+import top.qiuli55.fluxbot.data.builtinStatusSummary
+import top.qiuli55.fluxbot.data.formatBuiltinBalance
 import top.qiuli55.fluxbot.data.RemoteConnector
 import top.qiuli55.fluxbot.data.RemoteRoutineDetail
 import top.qiuli55.fluxbot.data.RemoteVaultLogin
@@ -145,7 +152,6 @@ sealed interface Sheet {
     data class RenameBot(val botId: String) : Sheet
     data object Grid : Sheet
     data object CreateMenu : Sheet
-    data object GroupCreate : Sheet
     data class GroupMembers(val botId: String) : Sheet
     data class Attach(val botId: String) : Sheet
     data class BotMenu(val botId: String) : Sheet
@@ -294,7 +300,6 @@ private fun SheetBody(sheet: Sheet) {
         is Sheet.RenameBot -> RenameBotSheet(sheet.botId)
         Sheet.Grid -> GridSheet()
         Sheet.CreateMenu -> CreateMenuSheet()
-        Sheet.GroupCreate -> GroupCreateSheet()
         is Sheet.GroupMembers -> GroupMembersSheet(sheet.botId)
         is Sheet.Attach -> AttachSheet(sheet.botId)
         is Sheet.BotMenu -> BotMenuSheet(sheet.botId)
@@ -407,7 +412,7 @@ private fun AddAccountSheet() {
     val ui = LocalUi.current
     var email by remember { mutableStateOf("") }
     SheetFrame("添加账户") {
-        SheetHint("用另一个邮箱登录演示账户。", top = 0)
+        SheetHint("用另一个邮箱登录。", top = 0)
         Spacer(Modifier.height(12.dp))
         FluxInput(
             email, { email = it },
@@ -740,50 +745,37 @@ private fun ConnectorSheet(id: String) {
 
 @Composable
 private fun UsageSheet() {
-    val store = LocalStore.current
     val ui = LocalUi.current
-    val acc = store.current().account
-    val aim by animateFloatAsState(acc.used / 100f, tween(500), label = "usage")
+    val store = LocalStore.current
+    val context = LocalContext.current
+    val browser = remember(context) { CustomTabsOAuthBrowser(context) }
+    val view = store.builtinStatus
+    val status = view.status
+    LaunchedEffect(Unit) { store.refreshBuiltinStatus() }
     SheetFrame("用量") {
-        Row(Modifier.padding(top = 6.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(86.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize().padding(7.dp)) {
-                    val sw = 5.dp.toPx()
-                    drawCircle(Flux.line, style = Stroke(sw))
-                    drawArc(
-                        color = Flux.accent2,
-                        startAngle = -90f,
-                        sweepAngle = 360f * aim,
-                        useCenter = false,
-                        style = Stroke(sw, cap = StrokeCap.Round),
-                    )
-                }
-                Text("${acc.used}%", fontSize = 24.sp, fontWeight = FontWeight(560), color = Flux.text)
-            }
-            Spacer(Modifier.width(16.dp))
-            Column {
-                Text("本月已用 ${acc.used}%", fontSize = 14.sp, color = Flux.text)
-                Text(
-                    "输入 1.9M token，输出 0.6M token。数据由账号云跨设备归集，包含 4 台设备。",
-                    fontSize = 11.5.sp, color = Flux.text3, lineHeight = 17.sp,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
+        SheetHint(builtinStatusSummary(view), top = 0)
+        if (status != null) {
+            SheetHint("余额：${formatBuiltinBalance(status)}")
+            SheetHint("数据时间：${status.observedAt ?: "未提供"}")
+            if (status.reason.isNotBlank()) SheetHint(status.reason)
         }
-        DeviceRow("这台手机", "Pixel 9 · Android 16", true, "68%")
-        DeviceRow("A 机 · Linux 服务器", "Ubuntu 24.04 · 在线", true, "27%")
-        DeviceRow("华为平板", "HarmonyOS NEXT · 在线", true, "12%")
-        DeviceRow("MacBook Pro", "macOS 15 · 离线", false, "5%")
-        SheetHint("用量每 10 分钟同步一次，按账号云的口径统计。")
-        Spacer(Modifier.height(16.dp))
-        SecondaryButton("管理订阅") {
-            ui.sheet = Sheet.Subscription
+        if (view.error.isNotBlank()) SheetHint("查询失败：${view.error}")
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton("重新查询") { store.refreshBuiltinStatus() }
+        status?.actionLinks?.get("top_up")?.takeIf {
+            "top_up" in status.availableActions
+        }?.let { url ->
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("充值") {
+                runCatching { browser.open(url) }
+                    .onFailure { ui.showToast("没有可以打开浏览器的应用") }
+            }
         }
     }
 }
 
 @Composable
-private fun DeviceRow(name: String, platform: String, online: Boolean, pct: String) {
+private fun DeviceRow(name: String, platform: String, status: String) {
     Column {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 13.dp),
@@ -800,11 +792,10 @@ private fun DeviceRow(name: String, platform: String, online: Boolean, pct: Stri
                 Text(name, fontSize = 13.5.sp, fontWeight = FontWeight(460), color = Flux.text)
                 Text(platform, fontSize = 11.sp, color = Flux.text3, modifier = Modifier.padding(top = 3.dp))
             }
-            Text(pct, fontSize = 11.sp, color = Flux.text4)
             Text(
-                if (online) "在线" else "离线",
+                status,
                 fontSize = 11.sp,
-                color = if (online) Flux.accent else Flux.text4,
+                color = Flux.text4,
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
@@ -814,51 +805,21 @@ private fun DeviceRow(name: String, platform: String, online: Boolean, pct: Stri
 
 @Composable
 private fun SubscriptionSheet() {
-    val ui = LocalUi.current
     SheetFrame("订阅") {
-        Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Flux.panel2)
-                .border(1.dp, Flux.line, RoundedCornerShape(18.dp))
-                .padding(18.dp),
-        ) {
-            Text("Flux Pro", fontSize = 18.sp, fontWeight = FontWeight(560), color = Flux.text)
-            Text("¥ 68 / 月 · 下个账单日 12 月 1 日", fontSize = 13.sp, color = Flux.text3, modifier = Modifier.padding(top = 4.dp))
-            Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                listOf(
-                    "不限量 Bot 与并行任务",
-                    "账号云跨设备同步",
-                    "完整的记忆与定时任务",
-                    "优先使用新模型通道",
-                ).forEach { f ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FIcon(FIcon.Check, size = 14.dp, color = Flux.accent, baseline = true)
-                        Spacer(Modifier.width(8.dp))
-                        Text(f, fontSize = 12.5.sp, color = Flux.text2)
-                    }
-                }
-            }
-        }
-        SheetHint("演示环境不会发起真实扣款。")
-        Spacer(Modifier.height(16.dp))
-        PrimaryButton("升级到 Flux Max") { ui.showToast("演示环境暂不支持升级") }
-        Spacer(Modifier.height(10.dp))
-        SecondaryButton("管理付款方式") { ui.showToast("演示环境暂不支持付款管理") }
+        SheetHint("当前没有可核实的订阅与账单信息。付款管理将在服务端提供账单接口后开放。", top = 0)
     }
 }
 
 @Composable
 private fun DevicesSheet() {
-    val ui = LocalUi.current
+    val context = LocalContext.current
     SheetFrame("我的设备") {
-        DeviceRow("这台手机", "Pixel 9 · Android 16", true, "")
-        DeviceRow("A 机 · Linux 服务器", "Ubuntu 24.04 · 在线", true, "")
-        DeviceRow("华为平板", "HarmonyOS NEXT · 在线", true, "")
-        DeviceRow("MacBook Pro", "macOS 15 · 离线", false, "")
-        SheetHint("设备由账号云统一管理，退出登录不会移除其他设备。")
-        Spacer(Modifier.height(16.dp))
-        SecondaryButton("刷新设备状态") { ui.showToast("设备状态已刷新") }
+        DeviceRow(
+            "这台手机",
+            "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}",
+            "本机",
+        )
+        SheetHint("这里只显示当前设备。其他设备需要账号云提供设备目录后才能核实。")
     }
 }
 
@@ -866,25 +827,8 @@ private fun DevicesSheet() {
 
 @Composable
 private fun ComputerSheet(botId: String) {
-    val store = LocalStore.current
-    val ui = LocalUi.current
-    val bot = store.bot(botId) ?: return
-    val options = listOf(
-        "A 机 · Linux 服务器" to "8 核 · 在线 · 适合长任务",
-        "这台手机" to "Pixel 9 · 当前设备",
-        "MacBook Pro" to "macOS 15 · 离线",
-    )
     SheetFrame("Bot 电脑") {
-        SheetHint("Bot 的任务会在这台设备上执行。", top = 0)
-        Spacer(Modifier.height(4.dp))
-        options.forEach { (name, sub) ->
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
-            OptionRow(name, sub, selected = bot.computer == name) {
-                store.setComputer(botId, name)
-                ui.closeSheet()
-                ui.showToast("Bot 电脑已切换到 $name")
-            }
-        }
+        SheetHint("当前服务端还没有提供执行来源目录。可用设备出现后，才能在这里切换。", top = 0)
     }
 }
 
@@ -905,10 +849,15 @@ private fun ModelSheet(botId: String) {
         loading = false
     }
 
-    fun apply(model: String, keyId: String, label: String) {
+    fun apply(model: String, keyId: String, label: String, source: String = MODEL_SOURCE_DEFAULT) {
+        if (source == MODEL_SOURCE_BUILTIN) {
+            ui.showToast("Flux Bot 的内置模型授权服务尚未完成联调，请暂时使用个人密钥库或默认模型")
+            return
+        }
         val oldModel = bot.model
         val oldKey = bot.modelKeyId
-        store.setModel(botId, model, keyId)
+        val oldSource = bot.modelSource
+        store.setModel(botId, model, keyId, source)
         ui.haptic(8)
         // 用页面级作用域：底部弹层被关掉也不会中断请求，更不会误判成失败
         ui.scope.launch {
@@ -928,28 +877,56 @@ private fun ModelSheet(botId: String) {
                 if (ui.sheet is Sheet.Model) ui.closeSheet()
                 ui.showToast("已切换到 $label")
             } else {
-                store.setModel(botId, oldModel, oldKey)
+                store.setModel(botId, oldModel, oldKey, oldSource)
                 ui.showToast("切换失败：" + errors.joinToString("；"))
             }
         }
     }
 
     SheetFrame("模型") {
-        SheetHint("列表来自云端密钥库；选中的是这个 Bot 的路由模型。", top = 0)
+        SheetHint("选择这个 Bot 的路由模型。内置模型使用 Flux 账号的统一额度。", top = 0)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
         OptionRow(
             title = "跟随默认",
             sub = "平台默认通道 · ${catalog?.defaultModel?.ifBlank { "运行时默认" } ?: "读取中"}",
-            selected = bot.model.isBlank(),
-        ) { apply("", "", "跟随默认") }
+            selected = bot.modelSource == MODEL_SOURCE_DEFAULT,
+        ) { apply("", "", "跟随默认", MODEL_SOURCE_DEFAULT) }
+        val builtin = store.builtinStatus
+        builtin.status?.models.orEmpty().forEach { option ->
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
+            OptionRow(
+                title = option.displayName,
+                sub = "Flux 内置模型 · ${builtinStatusSummary(builtin)}",
+                selected = bot.modelSource == MODEL_SOURCE_BUILTIN && bot.model == option.id,
+            ) { apply(option.id, "", option.displayName, MODEL_SOURCE_BUILTIN) }
+        }
+        if (!store.cloud.isLoggedIn || builtin.status == null) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
+            OptionRow(
+                title = "Flux 内置模型",
+                sub = builtinStatusSummary(builtin),
+                chevron = true,
+            ) {
+                if (store.cloud.isLoggedIn) store.refreshBuiltinStatus()
+                else {
+                    ui.closeSheet()
+                    ui.push(Route.Login)
+                }
+            }
+        }
         catalog?.options.orEmpty().forEach { option ->
             Box(Modifier.fillMaxWidth().height(1.dp).background(Flux.lineSoft))
             OptionRow(
                 title = option.model,
                 sub = "来自密钥库 · ${option.keyName}",
-                selected = bot.model == option.model && bot.modelKeyId == option.keyId,
-            ) { apply(option.model, option.keyId, option.model) }
+                selected = bot.modelSource == MODEL_SOURCE_KEY &&
+                    bot.model == option.model && bot.modelKeyId == option.keyId,
+            ) { apply(option.model, option.keyId, option.model, MODEL_SOURCE_KEY) }
+        }
+        if (builtin.error.isNotBlank()) SheetHint("内置模型暂不可用：${builtin.error}", top = 12)
+        if (builtin.status?.state == BuiltinProvisionState.READY && builtin.status.models.isEmpty()) {
+            SheetHint("当前账号暂无可用内置模型。", top = 12)
         }
         when {
             loading -> SheetHint("正在从云端读取模型…", top = 12)
@@ -1029,7 +1006,7 @@ private fun AppearanceSheet() {
                 ui.showToast("外观已设为 $item")
             }
         }
-        SheetHint("演示固定为深色；浅色会在正式版开放。")
+        SheetHint("外观偏好会保存在本机。")
     }
 }
 
@@ -1050,9 +1027,9 @@ private fun InfoSheet(kind: String) {
         else -> "Bot 服务条款"
     }
     val body = when (kind) {
-        "help" -> "Flux Bot 是一个把任务交给 Bot 去做的客户端。你可以创建一个 Bot、给它起名字、选一个形体和配色，然后把事情写成一句话交给它。\n\nBot 会先把事情拆成步骤，再一步步执行；需要你确认时会停下来等你。记忆保存在账号云，换设备也能用。\n\n演示环境中所有任务与消息都是本地模拟数据。"
-        "privacy" -> "我们只保存完成任务所必需的信息：你的账号标识、Bot 配置、对话与记忆。\n\n记忆与对话在账号云加密保存，仅你本人可以读取。Bot 在任务中读取保管库内容前会先向你确认。\n\n演示环境不会上传任何真实数据。"
-        "terms" -> "使用 Flux Bot 即表示你同意：不将 Bot 用于违法用途；对 Bot 代你执行的操作负责；在涉及付款、发布内容等高风险动作前自行确认。\n\n演示环境按现状提供，不构成任何服务承诺。"
+        "help" -> "Flux Bot 是一个把任务交给 Bot 去做的客户端。你可以创建一个 Bot、给它起名字、选一个形体和配色，然后把事情写成一句话交给它。\n\nBot 会先把事情拆成步骤，再一步步执行；需要你确认时会停下来等你。记忆保存在账号云，换设备也能用。\n\n已连接远端的 Bot 使用真实服务端数据；本机 Bot 会明确标记为仅本机。"
+        "privacy" -> "我们只保存完成任务所必需的信息：你的账号标识、Bot 配置、对话与记忆。\n\n记忆与对话在账号云加密保存，仅你本人可以读取。Bot 在任务中读取保管库内容前会先向你确认。\n\n发送给远端 Bot 的正文与附件会提交到当前配置的节点。"
+        "terms" -> "使用 Flux Bot 即表示你同意：不将 Bot 用于违法用途；对 Bot 代你执行的操作负责；在涉及付款、发布内容等高风险动作前自行确认。\n\n当前测试版本按现状提供，不构成任何服务承诺。"
         else -> "Bot 在任务中调用第三方应用时，会遵守对应应用的授权范围。\n\n你随时可以收回权限，正在执行的任务会立即停止。\n\n由 Bot 代发的消息与评论，视为你本人的操作。"
     }
     SheetFrame(title) {
@@ -1064,16 +1041,17 @@ private fun InfoSheet(kind: String) {
 @Composable
 private fun FeedbackSheet() {
     val ui = LocalUi.current
+    val clipboard = LocalClipboardManager.current
     var text by remember { mutableStateOf("") }
     SheetFrame("发送反馈") {
         SheetHint("遇到问题，或者想要什么功能，都可以写在这里。", top = 0)
         Spacer(Modifier.height(12.dp))
         FluxTextArea(text, { text = it }, placeholder = "写点什么…")
-        SheetHint("演示环境不会真的发送，但会保留在这次会话里。")
+        SheetHint("当前没有反馈提交接口。你可以复制内容，通过其他渠道发给开发者。")
         Spacer(Modifier.height(16.dp))
-        PrimaryButton("提交反馈", enabled = text.isNotBlank()) {
-            ui.closeSheet()
-            ui.showToast("反馈已提交，谢谢你")
+        PrimaryButton("复制反馈内容", enabled = text.isNotBlank()) {
+            clipboard.setText(AnnotatedString(text))
+            ui.showToast("反馈内容已复制")
         }
     }
 }
@@ -2351,9 +2329,6 @@ private fun CreateMenuSheet() {
             ui.closeSheet()
             ui.push(Route.Create)
         }
-        MenuAction("新建群聊", "选几个已有的 Bot 一起组队") {
-            ui.sheet = Sheet.GroupCreate
-        }
     }
 }
 
@@ -2371,82 +2346,6 @@ private fun MenuAction(title: String, sub: String, onClick: () -> Unit) {
             Text(sub, fontSize = 11.5.sp, color = Flux.text3, modifier = Modifier.padding(top = 3.dp))
         }
         FIcon(FIcon.ChevronRight, size = 15.dp, color = Flux.text4)
-    }
-}
-
-@Composable
-private fun PickRow(bot: Bot, selected: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(if (selected) Flux.accentSoft else Color.Transparent)
-            .border(1.dp, if (selected) Flux.accentLine else Flux.lineSoft, shape)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BotAvatar(bot, 38.dp)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(bot.name, fontSize = 14.sp, color = Flux.text, maxLines = 1)
-            Text(
-                bot.preview, fontSize = 11.5.sp, color = Flux.text3, maxLines = 1,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        Box(
-            Modifier.size(22.dp).clip(CircleShape)
-                .background(if (selected) Flux.accent else Color.Transparent)
-                .border(1.dp, if (selected) Flux.accent else Flux.line, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) FIcon(FIcon.Check, size = 13.dp, color = Flux.bg)
-        }
-    }
-}
-
-@Composable
-private fun GroupCreateSheet() {
-    val store = LocalStore.current
-    val ui = LocalUi.current
-    val bots = store.current().bots.filter { !it.group }
-    var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var name by remember { mutableStateOf("") }
-    SheetFrame("新建群聊") {
-        if (bots.size < 2) {
-            SheetHint("至少需要 2 个 Bot 才能组成群聊，先创建几个 Bot。", top = 0)
-            Spacer(Modifier.height(16.dp))
-            PrimaryButton("新建 Bot") {
-                ui.closeSheet()
-                ui.push(Route.Create)
-            }
-            return@SheetFrame
-        }
-        SheetHint("从已有 Bot 里选至少 2 个，任务会分给群成员处理。", top = 0)
-        Spacer(Modifier.height(10.dp))
-        bots.forEach { bot ->
-            PickRow(bot, picked.contains(bot.id)) {
-                picked = if (picked.contains(bot.id)) picked - bot.id else picked + bot.id
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-        FieldLabel("群名（可留空）")
-        FluxInput(name, { name = it }, placeholder = "留空自动生成")
-        Spacer(Modifier.height(16.dp))
-        PrimaryButton(
-            "创建群聊" + if (picked.isEmpty()) "" else "（${picked.size}）",
-            enabled = picked.size >= 2,
-        ) {
-            val id = store.addGroup(picked.toList(), name)
-            if (id == null) {
-                ui.showToast("至少选择 2 个 Bot")
-            } else {
-                ui.closeSheet()
-                ui.push(Route.Chat(id))
-                ui.showToast("群聊已创建")
-            }
-        }
     }
 }
 

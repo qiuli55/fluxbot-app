@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import top.qiuli55.fluxbot.data.BotCreateDraft
 import top.qiuli55.fluxbot.ip.AvatarData
 import top.qiuli55.fluxbot.ip.FloAvatar
 import top.qiuli55.fluxbot.ip.FloAvatarStill
@@ -54,10 +56,16 @@ import top.qiuli55.fluxbot.ui.SectionLabel
 fun CreateScreen() {
     val store = LocalStore.current
     val ui = LocalUi.current
-    var name by remember { mutableStateOf("") }
-    var shape by remember { mutableStateOf(AvatarData.shapeKeys[4]) }
-    var palette by remember { mutableStateOf(AvatarData.paletteKeys[0]) }
+    val restored = remember { store.botCreation.draft() }
+    var name by remember { mutableStateOf(restored?.name.orEmpty()) }
+    var shape by remember { mutableStateOf(restored?.shape ?: AvatarData.shapeKeys[4]) }
+    var palette by remember { mutableStateOf(restored?.palette ?: AvatarData.paletteKeys[0]) }
     var pop by remember { mutableIntStateOf(1) }
+    var creating by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(if (restored == null) "" else "上次创建的结果尚未确认，请先核对。") }
+    var uncertain by remember { mutableStateOf(restored != null) }
+    var draft by remember { mutableStateOf(restored) }
 
     Column(Modifier.fillMaxSize().background(Flux.bg)) {
         PageHead("创建 Bot", onBack = { ui.back() })
@@ -77,7 +85,12 @@ fun CreateScreen() {
 
             FluxInput(
                 value = name,
-                onValueChange = { name = it.take(18) },
+                onValueChange = {
+                    if (!creating && !checking && !uncertain) {
+                        name = it.take(18)
+                        draft = null
+                    }
+                },
                 placeholder = "给它起个名字",
                 height = 56.dp,
                 fontSize = 16.sp,
@@ -104,9 +117,10 @@ fun CreateScreen() {
                                         if (on) Flux.accentLine else Color.Transparent,
                                         RoundedCornerShape(16.dp),
                                     )
-                                    .clickable {
+                                    .clickable(enabled = !creating && !checking && !uncertain) {
                                         if (!on) {
                                             shape = key
+                                            draft = null
                                             ui.haptic(6)
                                         }
                                     },
@@ -132,8 +146,9 @@ fun CreateScreen() {
                                     palette = AvatarData.palette(key),
                                     selected = key == palette,
                                     onClick = {
-                                        if (key != palette) {
+                                        if (key != palette && !creating && !checking && !uncertain) {
                                             palette = key
+                                            draft = null
                                             ui.haptic(6)
                                         }
                                     },
@@ -156,22 +171,76 @@ fun CreateScreen() {
         }
 
         BottomCta {
-            PrimaryButton("创建 Bot", enabled = name.trim().isNotEmpty()) {
+            if (error.isNotEmpty()) {
+                Text(error, color = Flux.danger, fontSize = 13.sp, lineHeight = 19.sp,
+                    modifier = Modifier.padding(bottom = 10.dp))
+            }
+            if (uncertain) {
+                PrimaryButton("核对创建结果", enabled = !checking) {
+                    checking = true
+                    ui.scope.launch {
+                        try {
+                            val remote = store.botCreation.reconcile()
+                            if (remote == null) {
+                                error = "这个节点不支持安全重试。请返回 Bot 列表核对，客户端不会再次自动创建。"
+                            } else {
+                                store.mergeRemoteBots(listOf(remote))
+                                ui.back()
+                                ui.push(Route.Chat(remote.id))
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "暂时无法核对：${e.message ?: "请稍后重试"}"
+                        } finally {
+                            checking = false
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            PrimaryButton(if (creating) "正在创建…" else "创建 Bot",
+                enabled = name.trim().isNotEmpty() && !creating && !checking) {
                 val botName = name.trim()
+                if (draft?.name != botName || draft?.shape != shape || draft?.palette != palette) {
+                    draft = BotCreateDraft(botName, shape, palette)
+                }
+                val pending = draft ?: return@PrimaryButton
+                try {
+                    store.botCreation.save(pending)
+                } catch (e: Exception) {
+                    error = e.message ?: "无法保存创建草稿"
+                    return@PrimaryButton
+                }
+                creating = true
+                error = ""
+                uncertain = false
                 pop += 1
                 ui.haptic(10)
                 ui.scope.launch {
                     delay(280)
-                    val remote = runCatching { store.api.createBot(botName, shape, palette) }.getOrNull()
-                    val id = if (remote != null) {
+                    try {
+                        val remote = store.api.createBot(
+                            pending.name, pending.shape, pending.palette, pending.clientRequestId,
+                        )
+                        if (remote.id.isBlank()) throw IllegalStateException("服务器未返回有效的 Bot")
                         store.mergeRemoteBots(listOf(remote))
-                        remote.id
-                    } else {
-                        store.addBot(botName, shape, palette)
+                        store.botCreation.clear()
+                        ui.back()
+                        ui.push(Route.Chat(remote.id))
+                        ui.showToast("已创建 $botName")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        uncertain = store.botCreation.isUncertain(e)
+                        error = if (uncertain) {
+                            "没有收到创建结果。请先核对是否已创建，避免重复创建。"
+                        } else {
+                            e.message ?: "创建失败，请修改后重试。"
+                        }
+                    } finally {
+                        creating = false
                     }
-                    ui.back()
-                    ui.push(Route.Chat(id))
-                    ui.showToast("已创建 $botName")
                 }
             }
         }

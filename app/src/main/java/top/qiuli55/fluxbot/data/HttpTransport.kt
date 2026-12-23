@@ -26,6 +26,7 @@ data class HttpRequest(
     val method: String,
     val url: String,
     val body: String? = null,
+    val bodyBytes: ByteArray? = null,
     val headers: Map<String, String> = emptyMap(),
     val timeoutMs: Int = 30_000,
     val connectTimeoutMs: Int = 15_000,
@@ -52,9 +53,10 @@ class UrlConnectionHttpTransport : HttpTransport {
             conn.readTimeout = request.timeoutMs
             conn.instanceFollowRedirects = false
             request.headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
-            if (request.body != null) {
+            val body = request.bodyBytes ?: request.body?.toByteArray(Charsets.UTF_8)
+            if (body != null) {
                 conn.doOutput = true
-                conn.outputStream.use { it.write(request.body.toByteArray(Charsets.UTF_8)) }
+                conn.outputStream.use { it.write(body) }
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -117,9 +119,10 @@ class UrlConnectionStreamingHttpTransport : StreamingHttpTransport {
             conn.readTimeout = request.timeoutMs
             conn.instanceFollowRedirects = false
             request.headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
-            request.body?.let { payload ->
+            val body = request.bodyBytes ?: request.body?.toByteArray(Charsets.UTF_8)
+            body?.let { payload ->
                 conn.doOutput = true
-                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                conn.outputStream.use { it.write(payload) }
             }
             val code = conn.responseCode
             val headers = LinkedHashMap<String, String>()
@@ -194,7 +197,7 @@ class RawHttpTransport : HttpTransport {
         val socket = openSocket(scheme, host, port, request.connectTimeoutMs)
         socket.use { conn ->
             conn.soTimeout = request.timeoutMs
-            val bodyBytes = request.body?.toByteArray(Charsets.UTF_8)
+            val bodyBytes = request.bodyBytes ?: request.body?.toByteArray(Charsets.UTF_8)
             val headers = LinkedHashMap<String, String>()
             val defaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
             headers["Host"] = if (defaultPort) host else "$host:$port"

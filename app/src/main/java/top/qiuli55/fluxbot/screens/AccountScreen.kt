@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.qiuli55.fluxbot.data.RemoteConnector
+import top.qiuli55.fluxbot.data.builtinStatusSummary
 import top.qiuli55.fluxbot.nav.LocalStore
 import top.qiuli55.fluxbot.nav.LocalUi
 import top.qiuli55.fluxbot.nav.Route
@@ -57,6 +58,7 @@ fun AccountScreen() {
     val sheetOpen = ui.sheet != null
     LaunchedEffect(account.id, sheetOpen) {
         if (sheetOpen) return@LaunchedEffect
+        store.refreshBuiltinStatus()
         connectorsFailed = false
         runCatching { store.api.listConnectors() }
             .onSuccess { connectors = it }
@@ -131,18 +133,22 @@ fun AccountScreen() {
                 }
                 ItemRow(
                     title = "用量",
-                    sub = "本月已用 ${account.used}%",
-                    trailing = {
-                        RowValue("${account.used}%")
-                        Spacer(Modifier.width(6.dp))
-                        RowChevron()
-                    },
+                    sub = builtinStatusSummary(store.builtinStatus),
+                    trailing = { RowChevron() },
+                    showDivider = true,
+                    onClick = { ui.sheet = Sheet.Usage },
+                )
+                ItemRow(
+                    title = "内置模型",
+                    sub = builtinStatusSummary(store.builtinStatus),
+                    trailing = { RowChevron() },
                     showDivider = true,
                     onClick = { ui.sheet = Sheet.Usage },
                 )
                 ItemRow(
                     title = "管理订阅",
-                    trailing = { RowValue(account.plan); Spacer(Modifier.width(6.dp)); RowChevron() },
+                    sub = "当前节点尚未提供订阅管理",
+                    trailing = { RowChevron() },
                     onClick = { ui.sheet = Sheet.Subscription },
                 )
             }
@@ -237,7 +243,7 @@ fun AccountScreen() {
                 }
                 ItemRow(
                     title = "添加账户",
-                    sub = "用另一个邮箱登录演示账户",
+                    sub = "用另一个邮箱登录",
                     leading = { FIcon(FIcon.Plus, size = 18.dp, color = Flux.accent) },
                     onClick = { ui.sheet = Sheet.AddAccount },
                 )
@@ -278,7 +284,7 @@ fun AccountScreen() {
             )
 
             Text(
-                "两个演示账户的 Bot、消息、记忆、保管库与密钥完全隔离。",
+                "不同账户的 Bot、消息、记忆、保管库与密钥完全隔离。",
                 fontSize = 11.sp,
                 color = Flux.text4,
                 lineHeight = 18.7.sp,

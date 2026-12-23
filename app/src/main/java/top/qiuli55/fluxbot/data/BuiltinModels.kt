@@ -134,7 +134,8 @@ fun fluxOwnerId(auth: CloudAuthManager): String =
 
 private fun builtinAction(name: String): String? = when (name) {
     "recharge", "top_up" -> "top_up"
-    "refresh", "usage_records" -> name
+    "refresh" -> "refresh"
+    "usage_records" -> "usage_records"
     else -> null
 }
 
@@ -180,19 +181,26 @@ fun parseBuiltinModelStatus(root: JSONObject): BuiltinModelStatus {
     val actionArray = root.optJSONArray("available_actions")
         ?: throw ApiException("账号服务器未返回内置模型操作")
     val actions = (0 until actionArray.length()).mapNotNull { index ->
-        builtinAction(actionArray.optString(index).trim())
+        val value = actionArray.opt(index) as? String
+            ?: throw ApiException("账号服务器返回了无效的内置模型操作")
+        builtinAction(value.trim())
     }.distinct()
     val rawLinks = if (root.has("action_links")) {
         root.optJSONObject("action_links") ?: throw ApiException("操作链接格式错误")
     } else JSONObject()
     val links = mutableMapOf<String, String>()
-    for (action in actions) {
-        if (action == "refresh") continue
-        val key = if (action == "top_up" && !rawLinks.has(action)) "recharge" else action
-        if (!rawLinks.has(key)) continue
-        val url = rawLinks.optString(key).trim()
+    val rawKeys = rawLinks.keys().asSequence().toList().sortedByDescending { it == "top_up" || it == "refresh" }
+    for (key in rawKeys) {
+        val action = builtinAction(key) ?: continue
+        if (action !in actions || links.containsKey(action)) continue
+        val rawUrl = rawLinks.opt(key)
+        if (rawUrl !is String) throw ApiException("账号服务器返回了无效的内置模型操作链接")
+        val url = rawUrl.trim()
         if (!isSafeBuiltinActionUrl(url)) throw ApiException("账号服务器返回了无效的内置模型操作链接")
         links[action] = url
+    }
+    if ("usage_records" !in actions && "refresh" in actions) {
+        links["usage_records"]?.let { links["refresh"] = it }
     }
     return BuiltinModelStatus(
         state = state,

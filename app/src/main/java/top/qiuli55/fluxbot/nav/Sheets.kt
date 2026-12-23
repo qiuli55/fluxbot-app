@@ -760,15 +760,6 @@ private fun UsageSheet() {
             if (status.reason.isNotBlank()) SheetHint(status.reason)
         }
         if (view.error.isNotBlank()) SheetHint("查询失败：${view.error}")
-        status?.actionLinks?.get("usage_records")?.takeIf {
-            "usage_records" in status.availableActions
-        }?.let { url ->
-            Spacer(Modifier.height(16.dp))
-            SecondaryButton("查看用量记录") {
-                runCatching { browser.open(url) }
-                    .onFailure { ui.showToast("没有可以打开浏览器的应用") }
-            }
-        }
         Spacer(Modifier.height(12.dp))
         SecondaryButton("重新查询") { store.refreshBuiltinStatus() }
         status?.actionLinks?.get("top_up")?.takeIf {
@@ -918,7 +909,10 @@ private fun ModelSheet(botId: String) {
                 chevron = true,
             ) {
                 if (store.cloud.isLoggedIn) store.refreshBuiltinStatus()
-                else ui.showToast("请先登录 Flux 账号；聊天草稿会保留，登录后需重新确认发送")
+                else {
+                    ui.closeSheet()
+                    ui.push(Route.Login)
+                }
             }
         }
         catalog?.options.orEmpty().forEach { option ->

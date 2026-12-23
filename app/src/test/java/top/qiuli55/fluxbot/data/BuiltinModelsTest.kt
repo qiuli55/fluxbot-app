@@ -55,12 +55,12 @@ class BuiltinModelsTest {
         .put("currency", if (balance == null) "" else "CNY")
         .put("observed_at", "2026-12-22T10:00:00Z")
         .put("models", models)
-        .put("available_actions", JSONArray().put("recharge").put("usage_records"))
+        .put("available_actions", JSONArray().put("top_up").put("refresh"))
         .put(
             "action_links",
             JSONObject()
-                .put("recharge", "https://account.example.test/billing")
-                .put("usage_records", "https://account.example.test/usage"),
+                .put("top_up", "https://account.example.test/billing")
+                .put("refresh", "https://account.example.test/api/me/builtin-models/status"),
         )
 
     private fun bot(source: String = MODEL_SOURCE_BUILTIN) = Bot(
@@ -148,6 +148,31 @@ class BuiltinModelsTest {
             JSONObject().put("recharge", "https://user@account.example.test/billing"),
         )
         assertTrue(runCatching { parseBuiltinModelStatus(invalid) }.isFailure)
+    }
+
+    @Test
+    fun legacyActionsNormalizeAndExplicitCanonicalLinksWin() {
+        val status = parseBuiltinModelStatus(response().apply {
+            put("available_actions", JSONArray(listOf("recharge", "usage_records", "top_up", "refresh")))
+            put("action_links", JSONObject()
+                .put("recharge", "https://account.example.test/old-billing")
+                .put("usage_records", "https://account.example.test/old-refresh")
+                .put("top_up", "https://account.example.test/billing")
+                .put("refresh", "https://account.example.test/refresh"))
+        })
+        assertEquals(listOf("top_up", "refresh"), status.availableActions)
+        assertEquals("https://account.example.test/billing", status.actionLinks["top_up"])
+        assertEquals("https://account.example.test/refresh", status.actionLinks["refresh"])
+    }
+
+    @Test
+    fun legacyUsageRecordsGainRefreshAliasWithoutReplacingUsageCapability() {
+        val status = parseBuiltinModelStatus(response().apply {
+            put("available_actions", JSONArray(listOf("top_up", "usage_records")))
+            put("action_links", JSONObject().put("usage_records", "https://account.example.test/refresh"))
+        })
+        assertEquals(listOf("top_up", "usage_records"), status.availableActions)
+        assertEquals("https://account.example.test/refresh", status.actionLinks["refresh"])
     }
 
     @Test
